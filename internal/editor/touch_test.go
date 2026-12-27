@@ -956,7 +956,7 @@ func TestTouchExplicitSelectionLongPressDoubleTapAndHandles(t *testing.T) {
 		if e.Anchor != e.Caret || !e.touch.caretMenu {
 			t.Fatalf("expected long-press on active caret to open collapsed caretMenu, got sel=%d:%d caretMenu=%v", e.Anchor, e.Caret, e.touch.caretMenu)
 		}
-		assertNoIME(t, tt, "after long-press on active caret")
+		assertIMEActive(t, tt, "after long-press on active caret in edit mode")
 		assertNoNativeEditMenu(t, tt, "after long-press on active caret")
 		if _, ok := tt.Find("粘贴"); !ok {
 			t.Fatal("expected 粘贴 in caretMenu on active caret long-press")
@@ -2081,4 +2081,348 @@ func TestTouchPhase7CaretMenuDismissAndBottomClamp(t *testing.T) {
 	if copyR.Y+copyR.H > 844-6 {
 		t.Fatalf("phoneSelectionBar clipped past bottom edge: %+v", copyR)
 	}
+}
+
+func TestTouchPhase8EditModeCaretPasteAndIME(t *testing.T) {
+	t.Run("command-bridge-opens-caret-menu-and-keeps-ime", func(t *testing.T) {
+		e, tt := newTouchTester("Hello touch world\n\nSecond line here", touchTestOpts{phone: true})
+		tt.SetClipboard("INSERTED")
+		pt := docPointFor(t, e, tt, 6)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+		assertIMEActive(t, tt, "after tap into edit mode")
+
+		// Real second caret tap keeps native EditMenu empty and preserves IME.
+		tt.Advance(time.Second)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+		assertNoNativeEditMenu(t, tt, "after 2nd caret tap")
+		assertIMEActive(t, tt, "after 2nd caret tap")
+		e.clearCaretMenu()
+		tt.Frame()
+
+		// Simulate mygo handleCaret/showEditMenu query directly via editorTextInput.Command("paste", false).
+		if (editorTextInput{e}).Command("paste", false) {
+			t.Fatal("editorTextInput.Command(paste, false) must return false on phone to suppress ActionMode")
+		}
+		tt.Frame()
+		if !e.touch.caretMenu || !e.touch.caretCanPaste {
+			t.Fatalf("expected Command bridge to open caretMenu with cached paste, got caretMenu=%v canPaste=%v", e.touch.caretMenu, e.touch.caretCanPaste)
+		}
+		assertIMEActive(t, tt, "Command bridge must keep soft keyboard open")
+		assertNoNativeEditMenu(t, tt, "Command bridge must keep EditMenu empty")
+		if _, ok := tt.Find("粘贴"); !ok {
+			t.Fatal("expected 粘贴 in phoneSelectionBar via Command bridge")
+		}
+		if err := tt.Click("粘贴"); err != nil {
+			t.Fatalf("click 粘贴: %v", err)
+		}
+		tt.Frame()
+		if !strings.Contains(e.Text(), "INSERTED") {
+			t.Fatalf("expected pasted clipboard text, got %q", e.Text())
+		}
+	})
+
+	t.Run("tap-dismiss-suppresses-reopen-and-new-line-clears-suppress", func(t *testing.T) {
+		e, tt := newTouchTester("First line text\n\nSecond line text", touchTestOpts{phone: true})
+		tt.SetClipboard("clip")
+		p1 := docPointFor(t, e, tt, 6)
+		p2 := docPointFor(t, e, tt, len("First line text\n\n")+3)
+		tt.FingerDown(p1)
+		tt.FingerUp(p1)
+		tt.Frame()
+		(editorTextInput{e}).Command("paste", false)
+		tt.Frame()
+		if !e.touch.caretMenu {
+			t.Fatal("expected caretMenu open")
+		}
+		// Tap same caret to dismiss -> mygo's scheduled textTapped/showEditMenu consumes suppressNextCaretMenu without bouncing caretMenu back open.
+		tt.Advance(time.Second)
+		tt.FingerDown(p1)
+		tt.FingerUp(p1)
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("tap-to-dismiss bounced caretMenu back open via textTapped/showEditMenu")
+		}
+		// Direct Command("paste", false) guard check when suppressNextCaretMenu is armed.
+		e.touch.suppressNextCaretMenu = true
+		if (editorTextInput{e}).Command("paste", false) || e.touch.caretMenu || e.touch.suppressNextCaretMenu {
+			t.Fatalf("expected suppressNextCaretMenu to block and clear: menu=%v suppress=%v", e.touch.caretMenu, e.touch.suppressNextCaretMenu)
+		}
+		// Tapping a different line clears suppressNextCaretMenu so Command bridge works again.
+		e.touch.suppressNextCaretMenu = true
+		tt.Advance(time.Second)
+		tt.FingerDown(p2)
+		tt.FingerUp(p2)
+		tt.Frame()
+		if e.touch.suppressNextCaretMenu {
+			t.Fatal("tapping a different line should clear suppressNextCaretMenu")
+		}
+		(editorTextInput{e}).Command("paste", false)
+		tt.Frame()
+		if !e.touch.caretMenu {
+			t.Fatal("tapping a different line should allow Command bridge to open caretMenu")
+		}
+	})
+
+	t.Run("bridge-guards-readonly-selection-scroll-composing", func(t *testing.T) {
+		e, tt := newTouchTester("Alpha beta gamma\n\n"+longScrollMarkdown(), touchTestOpts{phone: true})
+		tt.SetClipboard("clip")
+		pt := docPointFor(t, e, tt, 6)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+
+		// 1. Active range selection.
+		e.SetSelection(0, 5)
+		(editorTextInput{e}).Command("paste", false)
+		if e.touch.caretMenu {
+			t.Fatal("Command bridge must not open caretMenu with active range selection")
+		}
+		e.SetSelection(6, 6)
+
+		// 2. Active composition.
+		tt.Compose("pin", 3)
+		(editorTextInput{e}).Command("paste", false)
+		if e.touch.caretMenu {
+			t.Fatal("Command bridge must not open caretMenu during active composition")
+		}
+		e.UnmarkText()
+
+		// 3. Active scroll.
+		e.touch.phase = touchScrollDocY
+		(editorTextInput{e}).Command("paste", false)
+		e.touch.resetGesture()
+		if e.touch.caretMenu {
+			t.Fatal("Command bridge must not open caretMenu while scrolling")
+		}
+
+		// 4. ReadOnly.
+		e.SetReadOnly(true)
+		(editorTextInput{e}).Command("paste", false)
+		if e.touch.caretMenu {
+			t.Fatal("Command bridge must not open caretMenu in ReadOnly mode")
+		}
+	})
+
+	t.Run("empty-ime-callbacks-preserve-caret-menu-real-edits-clear", func(t *testing.T) {
+		e, tt := newTouchTester("Hello world", touchTestOpts{phone: true})
+		tt.SetClipboard("clip")
+		pt := docPointFor(t, e, tt, 5)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+		(editorTextInput{e}).Command("paste", false)
+		tt.Frame()
+		if !e.touch.caretMenu {
+			t.Fatal("expected caretMenu open")
+		}
+		// Empty no-op callbacks must NOT dismiss caretMenu.
+		collapsed := ui.TextInputRange{Start: e.Caret, End: e.Caret}
+		e.ReplaceText(&collapsed, "")
+		e.SetMarkedText(&collapsed, "", ui.TextInputRange{})
+		tt.Frame()
+		if !e.touch.caretMenu {
+			t.Fatal("empty ReplaceText / SetMarkedText callback wrongly dismissed caretMenu")
+		}
+		// Non-empty SetMarkedText clears caretMenu.
+		e.SetMarkedText(&collapsed, "a", ui.TextInputRange{Start: 0, End: 1})
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("non-empty SetMarkedText should dismiss caretMenu")
+		}
+		// Re-open, then non-empty ReplaceText clears caretMenu.
+		e.UnmarkText()
+		(editorTextInput{e}).Command("paste", false)
+		tt.Frame()
+		if !e.touch.caretMenu {
+			t.Fatal("expected caretMenu re-opened")
+		}
+		e.ReplaceText(nil, "!")
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("non-empty ReplaceText should dismiss caretMenu")
+		}
+	})
+
+	t.Run("stale-preedit-commits-on-long-press-and-hw-typing-works", func(t *testing.T) {
+		e, tt := newTouchTester("Alpha beta gamma", touchTestOpts{phone: true})
+		tt.SetClipboard("clip")
+		pt := docPointFor(t, e, tt, 5)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+
+		// Hardware typing, then long-press inline caret keeps IME active and opens caretMenu.
+		tt.Key(0, ui.KeyX)
+		tt.Type("X")
+		tt.Frame()
+		caretPt := docPointFor(t, e, tt, e.Caret)
+		tt.Compose("ni", 2)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.FingerDown(caretPt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(caretPt)
+		tt.Frame()
+		if !e.touch.caretMenu || e.Composing() {
+			t.Fatalf("expected stale preedit cleared and caretMenu open, got caretMenu=%v composing=%v", e.touch.caretMenu, e.Composing())
+		}
+		assertIMEActive(t, tt, "after hardware typing + inline caret long-press")
+		assertNoNativeEditMenu(t, tt, "after hardware typing + inline caret long-press")
+		if _, ok := tt.Find("粘贴"); !ok {
+			t.Fatal("expected 粘贴 visible after stale preedit + inline caret long-press")
+		}
+	})
+}
+
+func TestTouchPhase8AdjacentLineLongPressSelectsWord(t *testing.T) {
+	md := "First paragraph with enough text to wrap onto a second line on narrow phone viewports easily."
+	e, tt := newTouchTester(md, touchTestOpts{phone: true})
+	tt.SetClipboard("clip")
+	// Tap line 1 to place a visible caret (imeAllowed == true).
+	p1 := docPointFor(t, e, tt, 10)
+	tt.FingerDown(p1)
+	tt.FingerUp(p1)
+	tt.Frame()
+	assertIMEActive(t, tt, "tap line 1")
+
+	r1, _, ok := e.BoundsForRange(ui.TextInputRange{Start: e.Caret, End: e.Caret})
+	if !ok {
+		t.Fatal("missing caret bounds on line 1")
+	}
+	b, _ := tt.Find("文档")
+	// Long-press line 2 directly beneath line 1's caret (same X, Y on next line).
+	line2Pt := ui.Point{X: b.X + r1.X, Y: b.Y + r1.Y + r1.H + 8}
+	tt.Advance(time.Second)
+	tt.FingerDown(line2Pt)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerUp(line2Pt)
+	tt.Frame()
+	if e.Anchor == e.Caret || e.touch.caretMenu {
+		t.Fatalf("expected long-press on line 2 directly beneath line 1 caret to select line 2 word, got sel=%d:%d caretMenu=%v", e.Anchor, e.Caret, e.touch.caretMenu)
+	}
+	assertNoIME(t, tt, "after selecting word on line 2")
+}
+
+func TestTouchPhase8ReLongPressOpenCaretMenuKeepsCaretMenu(t *testing.T) {
+	for _, editMode := range []bool{false, true} {
+		name := "browse-mode"
+		if editMode {
+			name = "edit-mode"
+		}
+		t.Run(name, func(t *testing.T) {
+			e, tt := newTouchTester("Alpha beta gamma delta", touchTestOpts{phone: true})
+			tt.SetClipboard("clip")
+			var pt ui.Point
+			if editMode {
+				pt = docPointFor(t, e, tt, 7)
+				tt.FingerDown(pt)
+				tt.FingerUp(pt)
+				tt.Frame()
+				assertIMEActive(t, tt, "enter edit mode")
+			} else {
+				b, _ := tt.Find("文档")
+				pt = ui.Point{X: b.X + e.padding + e.bodyWidth() - 12, Y: b.Y + e.indexedRow(0).y + 10}
+			}
+
+			// First long-press opens caretMenu.
+			tt.Advance(time.Second)
+			tt.FingerDown(pt)
+			tt.Advance(600 * time.Millisecond)
+			tt.FingerUp(pt)
+			tt.Frame()
+			if !e.touch.caretMenu || e.Anchor != e.Caret {
+				t.Fatalf("first long-press did not open collapsed caretMenu: sel=%d:%d caretMenu=%v", e.Anchor, e.Caret, e.touch.caretMenu)
+			}
+
+			// Second long-press on the exact same caret must KEEP caretMenu (not switch to selectWord).
+			tt.Advance(time.Second)
+			tt.FingerDown(pt)
+			tt.Advance(650 * time.Millisecond)
+			tt.FingerUp(pt)
+			tt.Frame()
+			if !e.touch.caretMenu || e.Anchor != e.Caret {
+				t.Fatalf("re-long-press on open caretMenu switched to selection: sel=%d:%d caretMenu=%v", e.Anchor, e.Caret, e.touch.caretMenu)
+			}
+			if _, ok := tt.Find("粘贴"); !ok {
+				t.Fatal("expected 粘贴 still visible after re-long-press")
+			}
+		})
+	}
+}
+
+func TestTouchPhase8ExternalMouseHandleAndCaretMenu(t *testing.T) {
+	t.Run("pointer-pen-always-non-touch", func(t *testing.T) {
+		e, _ := newTouchTester("Alpha beta", touchTestOpts{phone: true})
+		if e.isTouchPointer(ui.PointerPen) {
+			t.Fatal("expected ui.PointerPen to be treated as non-touch even when phone && !touchStrictPointerSource")
+		}
+		if !e.isTouchPointer(ui.PointerTouch) {
+			t.Fatal("expected ui.PointerTouch to be treated as touch")
+		}
+	})
+
+	t.Run("strict-android-external-mouse-handle-drag-and-caret-dismiss", func(t *testing.T) {
+		e, tt := newTouchTester("Alpha beta gamma delta\n\nSecond paragraph here", touchTestOpts{phone: true})
+		tt.SetClipboard("clip")
+
+		// Select "beta" via touch long-press so 44x44 handle hit boxes are visible.
+		wordPt := docPointFor(t, e, tt, 8)
+		tt.FingerDown(wordPt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(wordPt)
+		tt.Frame()
+		if !e.touchHandlesVisible() || e.Anchor == e.Caret {
+			t.Fatalf("expected touch handles visible with word selection, got visible=%v sel=%d:%d", e.touchHandlesVisible(), e.Anchor, e.Caret)
+		}
+
+		// Enable strict Android pointer-source mode (ui.PointerMouse is now treated as external mouse).
+		prev := touchStrictPointerSource
+		touchStrictPointerSource = true
+		t.Cleanup(func() { touchStrictPointerSource = prev })
+
+		// External mouse clicks and drags starting inside the end handle box (must forward to canvas, not strand dragging/mouseForward).
+		b, _ := tt.Find("文档")
+		_, _, _, endC, ok := e.touchHandleHitRects()
+		if !ok {
+			t.Fatal("expected handle hit rects")
+		}
+		handlePt := ui.Point{X: b.X + endC.X, Y: b.Y + endC.Y}
+		dragTo := ui.Point{X: handlePt.X + 80, Y: handlePt.Y}
+		tt.UsePointer(ui.PointerMouse, 0)
+		tt.PressButton(handlePt, 0, 1)
+		tt.Frame()
+		if !e.touch.mouseForward {
+			t.Fatal("expected external mouse press inside handle box to engage mouseForward")
+		}
+		tt.MoveTo(dragTo)
+		tt.Frame()
+		tt.ReleaseButton(dragTo, 0)
+		tt.Frame()
+		if e.touch.mouseForward || e.dragging {
+			t.Fatalf("expected mouseForward and dragging cleared after release, got mouseForward=%v dragging=%v", e.touch.mouseForward, e.dragging)
+		}
+		assertIMEActive(t, tt, "external mouse click/drag enables editable IME")
+
+		// Open caretMenu via touch long-press state, then external mouse click on body dismisses caretMenu immediately.
+		e.SetSelection(e.Caret, e.Caret)
+		e.openCaretMenu()
+		tt.Frame()
+		if !e.touch.caretMenu || !e.touch.caretCanPaste {
+			t.Fatalf("expected caretMenu open before external mouse click, got menu=%v canPaste=%v", e.touch.caretMenu, e.touch.caretCanPaste)
+		}
+
+		tt.UsePointer(ui.PointerMouse, 0)
+		bodyPt := docPointFor(t, e, tt, 2)
+		tt.Advance(time.Second)
+		tt.PressButton(bodyPt, 0, 1)
+		tt.ReleaseButton(bodyPt, 0)
+		tt.Frame()
+		if e.touch.caretMenu || e.touch.caretCanPaste {
+			t.Fatalf("external mouse click on body did not close caretMenu: menu=%v canPaste=%v", e.touch.caretMenu, e.touch.caretCanPaste)
+		}
+	})
 }

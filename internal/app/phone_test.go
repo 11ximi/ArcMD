@@ -1277,8 +1277,8 @@ func TestPhoneEditorOnePlusPad2Regressions(t *testing.T) {
 	if d.ed.Anchor != d.ed.Caret || d.ed.Caret != caretBeforeHold {
 		t.Fatalf("long-pressing existing caret should keep collapsed caret %d, got (%d,%d)", caretBeforeHold, d.ed.Anchor, d.ed.Caret)
 	}
-	if active, _ := tt.TextInputActive(); active {
-		t.Fatal("existing-caret long-press menu must not activate IME")
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("existing-caret long-press menu should preserve active IME while editing")
 	}
 	if items, _ := tt.EditMenu(); len(items) != 0 {
 		t.Fatalf("expected empty native EditMenu on caretMenu, got %v", items)
@@ -1585,5 +1585,145 @@ func TestPhoneEditorPhase7CaretMenuAndStopFling(t *testing.T) {
 	tt.Frame()
 	if d.ed.Scroll.Y() != yStopped {
 		t.Fatalf("expected ReadOnly fling to remain stopped after tap: stopped=%v after=%v", yStopped, d.ed.Scroll.Y())
+	}
+}
+
+func TestPhoneEditorPhase8EditModePasteAndEdges(t *testing.T) {
+	a, tt := phoneTest(t, 390, 820)
+	const body = "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho Sigma Tau Upsilon.\n\n"
+	if err := vault.Write(root(a), "第八阶段.md", body); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+
+	const clipText = "PASTE_ME"
+	tt.SetClipboard(clipText)
+
+	phoneTap(t, tt, "第八阶段")
+	d := a.doc
+	if d == nil || d.ed == nil {
+		t.Fatal("expected opened document editor")
+	}
+	surfaceRect, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("missing editor surface")
+	}
+
+	// Find a glyph on line 1 and enter edit mode (soft keyboard open).
+	r0, _, ok0 := d.ed.BoundsForRange(ui.TextInputRange{Start: 0, End: 0})
+	r1, _, ok1 := d.ed.BoundsForRange(ui.TextInputRange{Start: 1, End: 1})
+	if !ok0 || !ok1 || r0.H <= 0 {
+		t.Fatalf("missing line 1 glyph bounds: r0=%+v r1=%+v", r0, r1)
+	}
+	line1Pt := ui.Point{X: surfaceRect.X + (r0.X+r1.X)/2, Y: surfaceRect.Y + r0.Y + r0.H/2}
+	tt.FingerDown(line1Pt)
+	tt.FingerUp(line1Pt)
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("clean tap on line 1 should activate IME")
+	}
+
+	// Hardware keyboard input keeps edit mode active.
+	tt.Key(0, ui.KeyRight)
+	tt.Type("ok")
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("expected IME active after hardware keyboard typing")
+	}
+
+	// 1. Long-pressing the inline caret opens caretMenu ("粘贴") while keeping IME active.
+	caretPos := d.ed.Caret
+	caretR, _, ok := d.ed.BoundsForRange(ui.TextInputRange{Start: caretPos, End: caretPos})
+	if !ok {
+		t.Fatalf("missing caret bounds at %d", caretPos)
+	}
+	caretPt := ui.Point{X: surfaceRect.X + caretR.X, Y: surfaceRect.Y + caretR.Y + caretR.H/2}
+	tt.FingerDown(caretPt)
+	tt.Advance(650 * time.Millisecond)
+	tt.FingerUp(caretPt)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if d.ed.Anchor != d.ed.Caret || d.ed.Caret != caretPos {
+		t.Fatalf("inline caret long-press should keep collapsed caret %d, got (%d,%d)", caretPos, d.ed.Anchor, d.ed.Caret)
+	}
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("inline caret long-press in edit mode must keep IME active")
+	}
+	if items, _ := tt.EditMenu(); len(items) != 0 {
+		t.Fatalf("expected empty native EditMenu on inline caret menu, got %v", items)
+	}
+	if _, ok := tt.Find("粘贴"); !ok {
+		t.Fatalf("expected Paste in caretMenu after hardware typing, got texts=%v", tt.Texts())
+	}
+
+	// 2. Re-long-pressing the same caret while caretMenu is already open keeps caretMenu.
+	tt.FingerDown(caretPt)
+	tt.Advance(650 * time.Millisecond)
+	tt.FingerUp(caretPt)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if d.ed.Anchor != d.ed.Caret || d.ed.Caret != caretPos {
+		t.Fatalf("re-long-press on open caretMenu should keep collapsed caret %d, got (%d,%d)", caretPos, d.ed.Anchor, d.ed.Caret)
+	}
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("re-long-press on open edit-mode caretMenu must keep IME active")
+	}
+	if _, ok := tt.Find("粘贴"); !ok {
+		t.Fatalf("expected Paste to remain visible after re-long-pressing caretMenu, got texts=%v", tt.Texts())
+	}
+
+	// 3. Tapping "粘贴" inserts clipboard text and dismisses caretMenu.
+	phoneTap(t, tt, "粘贴")
+	if !strings.Contains(a.doc.text(), clipText) {
+		t.Fatalf("expected pasted text %q in doc, got %q", clipText, a.doc.text())
+	}
+	if _, ok := tt.Find("粘贴"); ok {
+		t.Fatalf("expected caretMenu dismissed after pasting, got texts=%v", tt.Texts())
+	}
+
+	// 4. Two adjacent wrapped lines: caret on line 1, long-pressing directly below
+	// on line 2 selects the word on line 2 instead of opening line 1's caretMenu.
+	tt.FingerDown(line1Pt)
+	tt.FingerUp(line1Pt)
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("expected IME active after tapping line 1")
+	}
+	c1, _, ok := d.ed.BoundsForRange(ui.TextInputRange{Start: d.ed.Caret, End: d.ed.Caret})
+	if !ok {
+		t.Fatal("missing line 1 caret bounds")
+	}
+	var line2Pt ui.Point
+	foundLine2 := false
+	for off := d.ed.Caret + 1; off < d.ed.Len()-1; off++ {
+		g0, _, ok0 := d.ed.BoundsForRange(ui.TextInputRange{Start: off, End: off})
+		g1, _, ok1 := d.ed.BoundsForRange(ui.TextInputRange{Start: off + 1, End: off + 1})
+		if !ok0 || !ok1 || g0.Y <= c1.Y+1 || g0.Y != g1.Y || g1.X <= g0.X+2 {
+			continue
+		}
+		if g0.Y > c1.Y+c1.H+10 {
+			break
+		}
+		midX := (g0.X + g1.X) / 2
+		if abs32(midX-c1.X) <= 12 {
+			line2Pt = ui.Point{X: surfaceRect.X + midX, Y: surfaceRect.Y + g0.Y + g0.H/2}
+			foundLine2 = true
+			break
+		}
+	}
+	if !foundLine2 {
+		t.Fatalf("could not find wrapped line 2 glyph directly below line 1 caret %+v", c1)
+	}
+	tt.FingerDown(line2Pt)
+	tt.Advance(650 * time.Millisecond)
+	tt.FingerUp(line2Pt)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if d.ed.Anchor == d.ed.Caret {
+		t.Fatalf("long-pressing line 2 directly below line 1 caret %+v did not select a word (Anchor=Caret=%d)", c1, d.ed.Caret)
+	}
+	selStartR, _, ok := d.ed.BoundsForRange(ui.TextInputRange{Start: min(d.ed.Anchor, d.ed.Caret), End: min(d.ed.Anchor, d.ed.Caret)})
+	if !ok || selStartR.Y <= c1.Y+1 {
+		t.Fatalf("expected selection on line 2 below c1.Y=%v, got selStartR=%+v", c1.Y, selStartR)
 	}
 }

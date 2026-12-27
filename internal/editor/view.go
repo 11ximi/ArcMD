@@ -1250,7 +1250,10 @@ func (e *Editor) ReplaceText(r *ui.TextInputRange, text string) {
 		return
 	}
 	e.tableHint = tableSelection{}
-	e.clearCaretMenu()
+	if text != "" || (r != nil && r.Start != r.End) || (r == nil && (e.Anchor != e.Caret || e.mark != nil)) {
+		e.clearCaretMenu()
+		e.touch.suppressNextCaretMenu = false
+	}
 	defer e.invalidate()
 	if e.ReadOnly {
 		if e.readOnlySpace && text == " " && r == nil {
@@ -1316,7 +1319,10 @@ func (e *Editor) SetMarkedText(r *ui.TextInputRange, text string, selected ui.Te
 		return
 	}
 	e.tableHint = tableSelection{}
-	e.clearCaretMenu()
+	if text != "" || e.mark != nil {
+		e.clearCaretMenu()
+		e.touch.suppressNextCaretMenu = false
+	}
 	defer e.invalidate()
 	if e.ReadOnly {
 		e.readOnlySpace = false
@@ -1532,6 +1538,8 @@ func View(e *Editor, o Options) ui.Element {
 						e.lastInput = c.Now()
 					} else {
 						e.touch.imeAllowed = false
+						e.touch.hadCaretMenu = false
+						e.touch.suppressNextCaretMenu = false
 						e.clearCaretMenu()
 						if e.colors != nil && e.colors.picker == nil {
 							e.colors = nil
@@ -2115,7 +2123,7 @@ func View(e *Editor, o Options) ui.Element {
 				e.imageControls(surface, &o)
 				e.mountEmbeddedControls(o, mount)
 				e.mountEmbedGrips(gripItems)
-				e.mountTouchHandleTargets(surface, layoutUpdate)
+				e.mountTouchHandleTargets(surface, layoutUpdate, handleCanvasInput)
 			})
 		})
 		if !e.disableFind {
@@ -5010,6 +5018,9 @@ func (e *Editor) inInlineMathPopover(x, y float32) bool {
 func (e *Editor) blur() {
 	e.escapes.inner = 0
 	e.tableHint = tableSelection{}
+	e.touch.hadCaretMenu = false
+	e.touch.suppressNextCaretMenu = false
+	e.touch.mouseForward = false
 	e.clearCaretMenu()
 	e.UnmarkText()
 	if p, ok := e.pendingImagePair(); ok {

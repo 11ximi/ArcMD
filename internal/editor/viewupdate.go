@@ -184,7 +184,12 @@ func (e *Editor) updateAfter(d time.Duration) {
 
 // SetTextSelection implements the optional native selection protocol in UTF-16.
 func (e *Editor) SetTextSelection(r ui.TextInputRange) {
+	prevA, prevC := e.Anchor, e.Caret
 	e.SetSelection(r.Start, r.End)
+	if e.Anchor != prevA || e.Caret != prevC {
+		e.clearCaretMenu()
+		e.touch.suppressNextCaretMenu = false
+	}
 	e.reveal, e.vertical = true, false
 	e.invalidate()
 }

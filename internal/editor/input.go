@@ -128,8 +128,14 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 	if e.handleTouchInput(ev, read, write, open) {
 		return true
 	}
-	if ev.Kind == canvasinput.PointerDown && ev.Button == 0 && !e.isTouchInput(ev) {
-		e.touch.imeAllowed = !e.ReadOnly
+	if ev.Kind == canvasinput.PointerDown && (ev.Button == 0 || ev.Button == 1) && !e.isTouchInput(ev) {
+		if ev.Button == 0 {
+			e.touch.imeAllowed = !e.ReadOnly
+		}
+		if e.clearCaretMenu() {
+			e.invalidate()
+		}
+		e.touch.suppressNextCaretMenu = false
 	}
 	if ev.Button == 0 {
 		switch ev.Kind {
@@ -660,6 +666,7 @@ func (e *Editor) key(ev canvasinput.Event, read func() string, write func(string
 	mods, key := ev.Mods, ev.Key
 	e.readOnlySpace = false
 	e.touch.suppressImageClick = false
+	e.touch.suppressNextCaretMenu = false
 	e.clearCaretMenu()
 	e.touch.clickOffset = 0
 	if e.phone && !e.ReadOnly && !e.touch.imeAllowed && mods&(ui.Cmd|ui.Ctrl|ui.Alt) == 0 && key != ui.KeyUnknown && key != ui.KeyEscape && key != ui.KeyBack {
