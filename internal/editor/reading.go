@@ -14,6 +14,8 @@ func (e *Editor) SetReadOnly(on bool) {
 	if on {
 		e.cancelComposition()
 		e.touch.imeAllowed = false
+		e.touch.caretMenu = false
+		e.touch.clickOffset = 0
 		e.touch.resetGesture()
 	}
 	e.ReadOnly = on

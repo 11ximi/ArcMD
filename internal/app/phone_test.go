@@ -1331,3 +1331,115 @@ func TestPhoneEditorOnePlusPad2Regressions(t *testing.T) {
 		t.Fatal("hardware keyboard editing key should wake TextInputActive on editable phone doc")
 	}
 }
+
+func TestPhoneEditorPR538HandleVsEdgeBackAndEmptyDocPaste(t *testing.T) {
+	a, tt := phoneTest(t, 390, 820)
+	if err := vault.Write(root(a), "行首手柄.md", "人工智能改变了日常写作和知识管理的方式，长按行首可以拖动左侧选择手柄。\n\n第二段文字用于提供页面高度。\n"); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+
+	// 1. Line-start left teardrop handle must beat phone-edge-back on 36 DIP and 144 DIP drags.
+	phoneTap(t, tt, "行首手柄")
+	d := a.doc
+	if d == nil || d.ed == nil {
+		t.Fatal("expected opened document editor")
+	}
+	surfaceRect, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("missing editor surface")
+	}
+	firstChar, _, ok := d.ed.BoundsForRange(ui.TextInputRange{Start: 0, End: 1})
+	if !ok {
+		t.Fatal("missing first character bounds")
+	}
+	longPressStart := func() ui.Point {
+		pt := ui.Point{X: surfaceRect.X + firstChar.X + max(2, firstChar.W/2), Y: surfaceRect.Y + firstChar.Y + firstChar.H/2}
+		tt.FingerDown(pt)
+		tt.Advance(650 * time.Millisecond)
+		tt.FingerUp(pt)
+		tt.Advance(80 * time.Millisecond)
+		tt.Frame()
+		if d.ed.Anchor == d.ed.Caret {
+			t.Fatalf("long-press at line start did not select text (Anchor=Caret=%d)", d.ed.Caret)
+		}
+		sel := d.ed.Selection().Range
+		sr, _, ok := d.ed.BoundsForRange(ui.TextInputRange{Start: sel.Start, End: sel.Start})
+		if !ok {
+			t.Fatal("missing selection start bounds")
+		}
+		// Match left teardrop knob center (touchHandleRadius = 9).
+		knob := ui.Point{X: surfaceRect.X + sr.X - 9, Y: surfaceRect.Y + sr.Y + sr.H + 11}
+		if !d.ed.HitsTouchSelectionHandle(knob) {
+			t.Fatalf("expected left handle knob %+v to satisfy HitsTouchSelectionHandle (surface=%+v, startR=%+v)", knob, surfaceRect, sr)
+		}
+		return knob
+	}
+	dragRight := func(from ui.Point, dx float32) {
+		tt.FingerDown(from)
+		for i := 1; i <= 6; i++ {
+			tt.FingerMove(ui.Point{X: from.X + dx*float32(i)/6, Y: from.Y})
+			tt.Advance(16 * time.Millisecond)
+		}
+		tt.FingerUp(ui.Point{X: from.X + dx, Y: from.Y})
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+	}
+
+	leftKnob := longPressStart()
+	// Confirm the line-start handle actually sits inside the 26 DIP left edge-back zone.
+	if leftKnob.X > 26 {
+		t.Fatalf("expected line-start left handle inside phone-edge-back strip (<=26 DIP), got X=%v", leftKnob.X)
+	}
+	beforeSel := d.ed.Selection().Range
+	dragRight(leftKnob, 36)
+	if !tt.HasText("返回") {
+		t.Fatal("36 DIP drag on left handle unexpectedly left editor")
+	}
+	if afterSel := d.ed.Selection().Range; afterSel == beforeSel {
+		t.Fatalf("36 DIP drag on left handle did not adjust selection (remained %+v)", beforeSel)
+	}
+
+	// Re-select at line start and drag right 144 DIP (well past edge-back threshold).
+	leftKnob = longPressStart()
+	dragRight(leftKnob, 144)
+	if !tt.HasText("返回") {
+		t.Fatal("144 DIP drag on left handle triggered phone-edge-back navigation")
+	}
+
+	// Normal left-edge swipe outside any handle must still navigate home.
+	dragRight(ui.Point{X: 12, Y: 600}, 240)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("空间菜单") {
+		t.Fatalf("left-edge swipe outside handle did not return home: %v", tt.Texts())
+	}
+
+	// 2. Empty doc long-press shows Paste in phoneSelectionBar (no native EditMenu).
+	const clipText = "从剪贴板粘贴的内容"
+	tt.SetClipboard(clipText)
+	phoneTap(t, tt, "新建文档")
+	if a.doc == nil || a.doc.ed == nil {
+		t.Fatal("new document did not open")
+	}
+	emptySurface, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("missing editor surface on new doc")
+	}
+	holdPt := ui.Point{X: emptySurface.X + 80, Y: emptySurface.Y + 60}
+	tt.FingerDown(holdPt)
+	tt.Advance(650 * time.Millisecond)
+	tt.FingerUp(holdPt)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if items, _ := tt.EditMenu(); len(items) != 0 {
+		t.Fatalf("expected empty native EditMenu on empty doc long-press, got %v", items)
+	}
+	if _, ok := tt.Find("粘贴"); !ok {
+		t.Fatalf("expected Paste in phoneSelectionBar on empty doc long-press, got texts=%v", tt.Texts())
+	}
+	phoneTap(t, tt, "粘贴")
+	if got := a.doc.text(); !strings.Contains(got, clipText) {
+		t.Fatalf("expected clipboard text %q pasted into new doc, got %q", clipText, got)
+	}
+}

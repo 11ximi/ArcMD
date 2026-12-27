@@ -1250,6 +1250,7 @@ func (e *Editor) ReplaceText(r *ui.TextInputRange, text string) {
 		return
 	}
 	e.tableHint = tableSelection{}
+	e.touch.caretMenu = false
 	defer e.invalidate()
 	if e.ReadOnly {
 		if e.readOnlySpace && text == " " && r == nil {
@@ -1315,6 +1316,7 @@ func (e *Editor) SetMarkedText(r *ui.TextInputRange, text string, selected ui.Te
 		return
 	}
 	e.tableHint = tableSelection{}
+	e.touch.caretMenu = false
 	defer e.invalidate()
 	if e.ReadOnly {
 		e.readOnlySpace = false
@@ -1530,6 +1532,7 @@ func View(e *Editor, o Options) ui.Element {
 						e.lastInput = c.Now()
 					} else {
 						e.touch.imeAllowed = false
+						e.touch.caretMenu = false
 						if e.colors != nil && e.colors.picker == nil {
 							e.colors = nil
 						}
@@ -2109,6 +2112,7 @@ func View(e *Editor, o Options) ui.Element {
 				e.imageControls(surface, &o)
 				e.mountEmbeddedControls(o, mount)
 				e.mountEmbedGrips(gripItems)
+				e.mountTouchHandleTargets(surface, layoutUpdate)
 			})
 		})
 		if !e.disableFind {
@@ -2294,13 +2298,14 @@ func View(e *Editor, o Options) ui.Element {
 		e.databasePickerControl(surface, o)
 	})
 	type phoneSelBarState struct {
-		visible  bool
-		readOnly bool
-		start    int
-		end      int
-		rev      uint64
-		bounds   ui.Rect
-		window   ui.Size
+		visible   bool
+		readOnly  bool
+		caretMenu bool
+		start     int
+		end       int
+		rev       uint64
+		bounds    ui.Rect
+		window    ui.Size
 	}
 	ui.DynamicOn(func() phoneSelBarState {
 		rev := layoutUpdate.Get()
@@ -2309,13 +2314,14 @@ func View(e *Editor, o Options) ui.Element {
 		}
 		sel := e.Selection().Range
 		return phoneSelBarState{
-			visible:  true,
-			readOnly: e.ReadOnly,
-			start:    sel.Start,
-			end:      sel.End,
-			rev:      rev,
-			bounds:   e.surfaceBounds(surface),
-			window:   c.Size().Get(),
+			visible:   true,
+			readOnly:  e.ReadOnly,
+			caretMenu: e.touch.caretMenu,
+			start:     sel.Start,
+			end:       sel.End,
+			rev:       rev,
+			bounds:    e.surfaceBounds(surface),
+			window:    c.Size().Get(),
 		}
 	}, func(st phoneSelBarState) {
 		if st.visible {
@@ -4999,6 +5005,7 @@ func (e *Editor) inInlineMathPopover(x, y float32) bool {
 func (e *Editor) blur() {
 	e.escapes.inner = 0
 	e.tableHint = tableSelection{}
+	e.touch.caretMenu = false
 	e.UnmarkText()
 	if p, ok := e.pendingImagePair(); ok {
 		e.compileTypedImage(p.end + 1)

@@ -1368,3 +1368,342 @@ func TestDesktopMouseRegressionWithTouchSupport(t *testing.T) {
 		assertNoIME(t, tt, "after hardware key on ReadOnly phone doc")
 	})
 }
+
+func TestTouchLongPressCaretPasteMenu(t *testing.T) {
+	t.Run("empty-editable-doc-with-clipboard", func(t *testing.T) {
+		e, tt := newTouchTester("", touchTestOpts{phone: true})
+		tt.SetClipboard("pasted text")
+		b, ok := tt.Find("文档")
+		if !ok {
+			t.Fatal("missing writing surface")
+		}
+		pt := ui.Point{X: b.X + e.padding + 20, Y: b.Y + e.header.titleTop + 10}
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(pt)
+		tt.Frame()
+
+		assertNoIME(t, tt, "empty doc long-press caret menu")
+		assertNoNativeEditMenu(t, tt, "empty doc long-press caret menu")
+		if !e.touch.caretMenu {
+			t.Fatal("expected caretMenu == true after long-press on empty editable doc with clipboard")
+		}
+		if _, ok := tt.Find("粘贴"); !ok {
+			t.Fatal("expected 粘贴 in phoneSelectionBar on empty editable doc")
+		}
+		if _, ok := tt.Find("全选"); ok {
+			t.Fatal("did not expect 全选 on empty doc")
+		}
+
+		if err := tt.Click("粘贴"); err != nil {
+			t.Fatalf("click 粘贴: %v", err)
+		}
+		tt.Frame()
+		if e.Text() != "pasted text" {
+			t.Fatalf("expected pasted text, got %q", e.Text())
+		}
+		if e.touch.caretMenu {
+			t.Fatal("expected caretMenu cleared after clicking 粘贴")
+		}
+		if _, ok := tt.Find("粘贴"); ok {
+			t.Fatal("expected phoneSelectionBar dismissed after clicking 粘贴")
+		}
+	})
+
+	t.Run("blank-line-collapsed-caret-shows-paste-and-select-all", func(t *testing.T) {
+		e, tt := newTouchTester("First line\n\n\n\nSecond line", touchTestOpts{phone: true})
+		tt.SetClipboard("clip")
+		// Locate an empty leaf or trailing blank space; find an empty block if present, else append blank line.
+		var blankStart int
+		found := false
+		for _, leaf := range e.Doc.Leaves() {
+			if leaf.Block != nil && strings.TrimSpace(leaf.Block.Text()) == "" {
+				blankStart = leaf.Start
+				found = true
+				break
+			}
+		}
+		if !found {
+			// Insert an empty paragraph between the two lines cleanly via editor API.
+			e.SetSelection(len("First line"), len("First line"))
+			e.ReplaceText(nil, "\n\n")
+			tt.Frame()
+			for _, leaf := range e.Doc.Leaves() {
+				if leaf.Block != nil && strings.TrimSpace(leaf.Block.Text()) == "" {
+					blankStart = leaf.Start
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			t.Fatal("expected empty paragraph leaf for blank-line test")
+		}
+		pt := docPointFor(t, e, tt, blankStart)
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(pt)
+		tt.Frame()
+
+		assertNoIME(t, tt, "blank-line long-press")
+		assertNoNativeEditMenu(t, tt, "blank-line long-press")
+		if e.Anchor != e.Caret || !e.touch.caretMenu {
+			t.Fatalf("expected collapsed caretMenu on blank line, got sel=%d:%d caretMenu=%v", e.Anchor, e.Caret, e.touch.caretMenu)
+		}
+		if _, ok := tt.Find("粘贴"); !ok {
+			t.Fatal("expected 粘贴 on blank-line long-press")
+		}
+		if _, ok := tt.Find("全选"); !ok {
+			t.Fatal("expected 全选 on blank-line long-press")
+		}
+		if err := tt.Click("全选"); err != nil {
+			t.Fatalf("click 全选: %v", err)
+		}
+		tt.Frame()
+		if e.Anchor != 0 || e.Caret != e.Len() || e.touch.caretMenu {
+			t.Fatalf("expected 全选 to select [0,%d] and clear caretMenu, got %d:%d caretMenu=%v", e.Len(), e.Anchor, e.Caret, e.touch.caretMenu)
+		}
+	})
+
+	t.Run("empty-clipboard-and-readonly-suppress-paste-menu", func(t *testing.T) {
+		// Empty editable doc + empty clipboard -> no bar.
+		e, tt := newTouchTester("", touchTestOpts{phone: true})
+		tt.SetClipboard("")
+		b, _ := tt.Find("文档")
+		pt := ui.Point{X: b.X + e.padding + 20, Y: b.Y + e.header.titleTop + 10}
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(pt)
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("did not expect caretMenu on empty doc with empty clipboard")
+		}
+		if _, ok := tt.Find("粘贴"); ok {
+			t.Fatal("did not expect 粘贴 with empty clipboard")
+		}
+
+		// ReadOnly empty doc + clipboard text -> no paste bar.
+		e, tt = newTouchTester("", touchTestOpts{phone: true, readOnly: true})
+		tt.SetClipboard("secret")
+		b, _ = tt.Find("文档")
+		pt = ui.Point{X: b.X + e.padding + 20, Y: b.Y + e.header.titleTop + 10}
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(pt)
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("did not expect caretMenu in ReadOnly mode")
+		}
+		if _, ok := tt.Find("粘贴"); ok {
+			t.Fatal("did not expect 粘贴 in ReadOnly mode")
+		}
+	})
+
+	t.Run("dismiss-triggers-clear-caret-menu", func(t *testing.T) {
+		openMenu := func(t *testing.T) (*Editor, *ui.Tester, ui.Point) {
+			t.Helper()
+			e, tt := newTouchTester(longScrollMarkdown(), touchTestOpts{phone: true})
+			e.SetSelection(0, 0)
+			e.ReplaceText(nil, "\n")
+			e.SetSelection(0, 0)
+			tt.Frame()
+			tt.SetClipboard("clip")
+			pt := docPointFor(t, e, tt, 0)
+			tt.FingerDown(pt)
+			tt.Advance(600 * time.Millisecond)
+			tt.FingerUp(pt)
+			tt.Frame()
+			if !e.touch.caretMenu {
+				t.Fatal("expected caretMenu open before dismiss trigger")
+			}
+			return e, tt, pt
+		}
+
+		// 1. Tap dismisses.
+		e, tt, pt := openMenu(t)
+		tt.Advance(time.Second)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("tap did not clear caretMenu")
+		}
+
+		// 2. Vertical scroll dismisses.
+		e, tt, _ = openMenu(t)
+		fingerDrag(tt, ui.Point{X: 195, Y: 600}, ui.Point{X: 195, Y: 380}, 6, 16*time.Millisecond)
+		if e.touch.caretMenu {
+			t.Fatal("vertical scroll did not clear caretMenu")
+		}
+
+		// 3. Typing dismisses.
+		e, tt, _ = openMenu(t)
+		tt.Key(0, ui.KeyA)
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("typing did not clear caretMenu")
+		}
+
+		// 4. blur() dismisses.
+		e, tt, _ = openMenu(t)
+		e.blur()
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("blur did not clear caretMenu")
+		}
+
+		// 5. SetReadOnly(true) dismisses.
+		e, tt, _ = openMenu(t)
+		e.SetReadOnly(true)
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("SetReadOnly(true) did not clear caretMenu")
+		}
+	})
+}
+
+func TestTouchHoldHandle600msThenDragDoesNotJumpWord(t *testing.T) {
+	md := "你好世界 中文段落第一行包含足够多的文字用于换行测试\n\n" +
+		"Second English line with plenty of words for handle dragging checks.\n\n" +
+		longScrollMarkdown()
+	e, tt := newTouchTester(md, touchTestOpts{phone: true})
+
+	// No handles visible initially.
+	if e.HitsTouchSelectionHandle(ui.Point{X: 100, Y: 100}) {
+		t.Fatal("expected HitsTouchSelectionHandle == false with no selection")
+	}
+
+	// Long-press a word on line 1.
+	pt := docPointFor(t, e, tt, 2)
+	tt.FingerDown(pt)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerUp(pt)
+	tt.Frame()
+	if e.Anchor == e.Caret {
+		t.Fatal("expected long-press on line 1 to select a word")
+	}
+	assertNoIME(t, tt, "after long-press on line 1")
+	assertNoNativeEditMenu(t, tt, "after long-press on line 1")
+
+	b, _ := tt.Find("文档")
+	_, _, startC, endC, ok := e.touchHandleHitRects()
+	if !ok {
+		t.Fatal("expected visible touchHandleHitRects after word selection")
+	}
+	startKnob := ui.Point{X: b.X + startC.X, Y: b.Y + startC.Y}
+	endKnob := ui.Point{X: b.X + endC.X, Y: b.Y + endC.Y}
+	if !e.HitsTouchSelectionHandle(startKnob) || !e.HitsTouchSelectionHandle(endKnob) {
+		t.Fatalf("expected HitsTouchSelectionHandle == true on knob centers: start=%+v end=%+v", startKnob, endKnob)
+	}
+	if e.HitsTouchSelectionHandle(ui.Point{X: 350, Y: 700}) {
+		t.Fatal("expected HitsTouchSelectionHandle == false far from handles")
+	}
+
+	// Hold the right teardrop handle knob for 650ms: selection must NOT jump to next line!
+	selBefore := e.Selection().Range
+	scrollBefore := e.Scroll.Y()
+	tt.FingerDown(endKnob)
+	tt.Advance(650 * time.Millisecond)
+	if e.Selection().Range != selBefore {
+		t.Fatalf("holding right handle 650ms jumped selection: before=%+v after=%+v", selBefore, e.Selection().Range)
+	}
+	if e.touch.phase != touchHandleDrag {
+		t.Fatalf("expected handle drag phase kept alive after 650ms hold, got phase=%d", e.touch.phase)
+	}
+
+	// Still holding without lifting: drag down/right to extend selection cleanly.
+	dragTo := ui.Point{X: endKnob.X + 60, Y: endKnob.Y + 90}
+	for i := 1; i <= 5; i++ {
+		tt.Advance(16 * time.Millisecond)
+		f := float32(i) / 5
+		tt.FingerMove(ui.Point{
+			X: endKnob.X + (dragTo.X-endKnob.X)*f,
+			Y: endKnob.Y + (dragTo.Y-endKnob.Y)*f,
+		})
+	}
+	tt.FingerUp(dragTo)
+	tt.Frame()
+
+	selAfter := e.Selection().Range
+	if selAfter.Start != selBefore.Start || selAfter.End <= selBefore.End+5 {
+		t.Fatalf("expected hold-then-drag to extend selection from %+v, got %+v", selBefore, selAfter)
+	}
+	if e.Scroll.Y() != scrollBefore {
+		t.Fatalf("handle drag accidentally scrolled document: before=%v after=%v", scrollBefore, e.Scroll.Y())
+	}
+	assertNoIME(t, tt, "after 650ms handle hold-then-drag")
+	assertNoNativeEditMenu(t, tt, "after 650ms handle hold-then-drag")
+	if _, ok := tt.Find("复制"); !ok {
+		t.Fatal("expected phoneSelectionBar to reappear on lift after handle drag")
+	}
+
+	// Scrolled far out of view -> HitsTouchSelectionHandle returns false.
+	e.Scroll.SetY(min(e.Scroll.MaxY(), 600))
+	tt.Frame()
+	if e.HitsTouchSelectionHandle(endKnob) {
+		t.Fatal("expected HitsTouchSelectionHandle == false when handle is scrolled out of view")
+	}
+}
+
+func TestTouchStopFlingThenQuickTapPlacesCaret(t *testing.T) {
+	e, tt := newTouchTester(longScrollMarkdown(), touchTestOpts{phone: true})
+	// Fast vertical swipe to launch fling inertia.
+	tt.FingerDown(ui.Point{X: 195, Y: 700})
+	for i := 1; i <= 5; i++ {
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: 195, Y: 700 - float32(i)*60})
+	}
+	tt.FingerUp(ui.Point{X: 195, Y: 400})
+	tt.Advance(32 * time.Millisecond)
+	if !e.scrollGlide.active || !e.scrollGlide.fling {
+		t.Fatal("expected active fling before tap-to-stop")
+	}
+
+	// Switch to PointerTouch so we can supply exact raw Clicks values (1 -> 2 -> 3 within 320ms).
+	tt.UsePointer(ui.PointerTouch, 0)
+	defer tt.UsePointer(ui.PointerMouse, 0)
+
+	tapPt := ui.Point{X: 140, Y: 300}
+	tt.PressButton(tapPt, 0, 1)
+	tt.ReleaseButton(tapPt, 0)
+	tt.Frame()
+	if e.scrollGlide.active {
+		t.Fatal("expected tap-to-stop to halt fling")
+	}
+	assertNoIME(t, tt, "after tap-to-stop")
+
+	// 80ms later, tap same spot with raw Clicks=2 -> normalizes to 1 (places caret + IME, NOT word selection).
+	tt.Advance(80 * time.Millisecond)
+	tt.PressButton(tapPt, 0, 2)
+	tt.ReleaseButton(tapPt, 0)
+	tt.Frame()
+	if e.Anchor != e.Caret {
+		t.Fatalf("quick tap after stop-fling selected text (%d:%d); want collapsed caret", e.Anchor, e.Caret)
+	}
+	assertIMEActive(t, tt, "quick tap after stop-fling should place caret and open IME")
+	assertNoNativeEditMenu(t, tt, "quick tap after stop-fling")
+
+	// Another 80ms later, raw Clicks=3 -> normalizes to 2 (double-tap selects word without IME).
+	tt.Advance(80 * time.Millisecond)
+	tt.PressButton(tapPt, 0, 3)
+	tt.ReleaseButton(tapPt, 0)
+	tt.Frame()
+	if e.Anchor == e.Caret {
+		t.Fatalf("subsequent Clicks=3 (effective=2) tap did not select word: %d:%d", e.Anchor, e.Caret)
+	}
+	assertNoIME(t, tt, "after normalized double-tap word selection")
+
+	// Normal stationary double-tap after >400ms resets clickOffset and still selects word.
+	tt.Advance(500 * time.Millisecond)
+	tt.PressButton(tapPt, 0, 1)
+	tt.ReleaseButton(tapPt, 0)
+	tt.Frame()
+	tt.Advance(80 * time.Millisecond)
+	tt.PressButton(tapPt, 0, 2)
+	tt.ReleaseButton(tapPt, 0)
+	tt.Frame()
+	if e.Anchor == e.Caret {
+		t.Fatalf("normal stationary double-tap did not select word: %d:%d", e.Anchor, e.Caret)
+	}
+	assertNoIME(t, tt, "after normal stationary double-tap")
+}

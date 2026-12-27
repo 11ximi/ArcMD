@@ -9,6 +9,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/canvasinput"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -54,9 +55,11 @@ const (
 const (
 	// touchSlopDIP matches mygo's touch slop so the framework cancels its
 	// long-press timer before the editor transitions into a scroll gesture.
-	touchSlopDIP      float32 = 8
-	touchHandleRadius float32 = 9
-	touchHandleReach  float32 = 22
+	touchSlopDIP          float32 = 8
+	touchHandleRadius     float32 = 9
+	touchHandleReach      float32 = 22
+	touchClickChainWindow         = 320 * time.Millisecond
+	touchClickChainDist   float32 = 24
 )
 
 type touchVelSample struct {
@@ -86,6 +89,12 @@ type touchState struct {
 	replaying          bool
 	imeAllowed         bool
 	tapWantsIME        bool
+	caretMenu          bool
+	clickOffset        int
+	clickOffsetWin     ui.Point
+	clickOffsetAtMs    float64
+	clickOffsetTime    time.Time
+	clickOffsetMono    bool
 	stoppedFling       bool
 	suppressImageClick bool
 	fromImage          bool
@@ -96,6 +105,8 @@ type touchState struct {
 	codeStartX         float32
 	downEv             canvasinput.Event
 	downClicks         int
+	downEventTime      float64
+	downTime           time.Time
 	downWin            ui.Point
 	lastWin            ui.Point
 	lockWin            ui.Point
@@ -126,6 +137,8 @@ func (st *touchState) resetGesture() {
 	st.codeStartX = 0
 	st.downEv = canvasinput.Event{}
 	st.downClicks = 0
+	st.downEventTime = 0
+	st.downTime = time.Time{}
 	st.downWin = ui.Point{}
 	st.lastWin = ui.Point{}
 	st.lockWin = ui.Point{}
@@ -134,6 +147,50 @@ func (st *touchState) resetGesture() {
 	st.velCount = 0
 	st.velMono = false
 	st.undo = touchMoveUndo{}
+}
+
+func (st *touchState) clickOffsetMatches(win ui.Point, evTimeMs float64, fallback time.Time) bool {
+	if st.clickOffset <= 0 {
+		return false
+	}
+	dx, dy := win.X-st.clickOffsetWin.X, win.Y-st.clickOffsetWin.Y
+	if dx*dx+dy*dy > touchClickChainDist*touchClickChainDist {
+		return false
+	}
+	if st.clickOffsetMono && evTimeMs > 0 {
+		dtMs := evTimeMs - st.clickOffsetAtMs
+		return dtMs >= 0 && dtMs <= float64(touchClickChainWindow/time.Millisecond)
+	}
+	if !st.clickOffsetTime.IsZero() && !fallback.IsZero() {
+		dt := fallback.Sub(st.clickOffsetTime)
+		return dt >= 0 && dt <= touchClickChainWindow
+	}
+	return true
+}
+
+func (st *touchState) normalizeClicks(raw int, win ui.Point, evTimeMs float64, fallback time.Time) int {
+	if raw <= st.clickOffset || !st.clickOffsetMatches(win, evTimeMs, fallback) {
+		st.clickOffset = 0
+		return max(1, raw)
+	}
+	st.clickOffsetWin = win
+	st.clickOffsetMono = evTimeMs > 0
+	st.clickOffsetAtMs = evTimeMs
+	st.clickOffsetTime = fallback
+	return max(1, raw-st.clickOffset)
+}
+
+func (st *touchState) recordNonTapClicks(raw int, win ui.Point, evTimeMs float64, fallback time.Time) {
+	if raw <= 0 {
+		return
+	}
+	st.clickOffset = raw
+	if !isCancelSentinel(win) {
+		st.clickOffsetWin = win
+	}
+	st.clickOffsetMono = evTimeMs > 0
+	st.clickOffsetAtMs = evTimeMs
+	st.clickOffsetTime = fallback
 }
 
 func isCancelSentinel(p ui.Point) bool {
@@ -290,6 +347,8 @@ func (e *Editor) rollbackSyntheticCancelMove(win ui.Point) {
 }
 
 func (e *Editor) beginTouchPending(win ui.Point, evTimeMs float64, fallback time.Time, clicks int, codeID, imageID string, stopped bool) {
+	hadSelPill := e.phoneSelectionBarVisible()
+	e.touch.caretMenu = false
 	e.touch.resetGesture()
 	e.touch.phase = touchPending
 	e.touch.stoppedFling = stopped
@@ -297,10 +356,12 @@ func (e *Editor) beginTouchPending(win ui.Point, evTimeMs float64, fallback time
 	e.touch.imageID = imageID
 	e.touch.codeID = codeID
 	e.touch.downClicks = clicks
+	e.touch.downEventTime = evTimeMs
+	e.touch.downTime = fallback
 	e.touch.downWin = win
 	e.touch.lastWin = win
 	e.touch.lockWin = win
-	e.touch.hadSelPill = e.phoneSelectionBarVisible()
+	e.touch.hadSelPill = hadSelPill
 	e.touch.recordVel(win.Y, evTimeMs, fallback)
 }
 
@@ -311,6 +372,7 @@ func (e *Editor) crossTouchSlop(win ui.Point, evTimeMs float64, fallback time.Ti
 		e.touch.recordVel(win.Y, evTimeMs, fallback)
 		return false
 	}
+	e.touch.caretMenu = false
 	e.touch.recordVel(win.Y, evTimeMs, fallback)
 	if allowCodeX && abs32(dx) > abs32(dy)*1.2 && e.touch.codeID != "" {
 		if idx, ok := e.rowIDs[e.touch.codeID]; ok {
@@ -370,6 +432,27 @@ func (e *Editor) enterTouchSelectionMode() {
 	}
 }
 
+func (e *Editor) beginTouchHandleDrag(endHandle bool, clicks int, win ui.Point) {
+	hadSelPill := e.phoneSelectionBarVisible()
+	e.touch.caretMenu = false
+	e.touch.resetGesture()
+	e.touch.phase = touchHandleDrag
+	e.touch.handleEnd = endHandle
+	e.touch.downClicks = clicks
+	if !isCancelSentinel(win) {
+		e.touch.lastWin = win
+	}
+	e.touch.hadSelPill = hadSelPill
+	lo, hi := min(e.Anchor, e.Caret), max(e.Anchor, e.Caret)
+	if endHandle {
+		e.SetSelection(lo, hi)
+	} else {
+		e.SetSelection(hi, lo)
+	}
+	e.dragging = false
+	e.reveal = false
+}
+
 func (e *Editor) handleTouchInput(ev canvasinput.Event, read func() string, write func(string), open func(string)) bool {
 	if e.touch.replaying {
 		return false
@@ -382,20 +465,10 @@ func (e *Editor) handleTouchInput(ev canvasinput.Event, read func() string, writ
 		e.touch.lastDownDoc = ui.Point{X: ev.X, Y: ev.Y}
 		e.outlineState.jump = outlineJump{}
 		stopped := e.stopTouchFling()
-		if !stopped && e.phone && e.Anchor != e.Caret && ev.Clicks <= 1 && e.suppressSoftKeyboard() {
+		downWin := e.touchWindowPoint(ev)
+		if !stopped && e.phone && e.Anchor != e.Caret && (ev.Clicks <= 1 || (e.touch.clickOffsetMatches(downWin, ev.EventTime, ev.Time) && ev.Clicks == e.touch.clickOffset+1)) && e.suppressSoftKeyboard() {
 			if endHandle, ok := e.touchHandleAt(ev.X, ev.Y); ok {
-				e.touch.resetGesture()
-				e.touch.phase = touchHandleDrag
-				e.touch.handleEnd = endHandle
-				e.touch.hadSelPill = e.phoneSelectionBarVisible()
-				lo, hi := min(e.Anchor, e.Caret), max(e.Anchor, e.Caret)
-				if endHandle {
-					e.SetSelection(lo, hi)
-				} else {
-					e.SetSelection(hi, lo)
-				}
-				e.dragging = false
-				e.reveal = false
+				e.beginTouchHandleDrag(endHandle, ev.Clicks, downWin)
 				return true
 			}
 		}
@@ -419,6 +492,7 @@ func (e *Editor) handleTouchInput(ev canvasinput.Event, read func() string, writ
 		e.captureTouchMoveUndo(win, e.touch.phase == touchHandleDrag)
 		switch e.touch.phase {
 		case touchHandleDrag:
+			e.touch.lastWin = win
 			e.updateTouchHandleDrag(ev.X, ev.Y)
 		case touchPending:
 			e.crossTouchSlop(win, ev.EventTime, ev.Time, true)
@@ -445,8 +519,17 @@ func (e *Editor) handleTouchInput(ev canvasinput.Event, read func() string, writ
 		phase := e.touch.phase
 		stoppedFling := e.touch.stoppedFling
 		downEv := e.touch.downEv
+		downClicks := e.touch.downClicks
+		downEventTime := e.touch.downEventTime
+		downTime := e.touch.downTime
+		downWin := e.touch.downWin
+		lastWin := e.touch.lastWin
 		hadSelPill := e.touch.hadSelPill
 		fromImage := e.touch.fromImage
+		upWin := e.touchWindowPoint(ev)
+		if isCancelSentinel(upWin) {
+			upWin = lastWin
+		}
 		if ev.Canceled {
 			e.rollbackSyntheticCancelMove(e.touchWindowPoint(ev))
 			e.touch.resetGesture()
@@ -457,18 +540,22 @@ func (e *Editor) handleTouchInput(ev canvasinput.Event, read func() string, writ
 		}
 		switch phase {
 		case touchHandleDrag:
+			e.touch.recordNonTapClicks(downClicks, upWin, ev.EventTime, ev.Time)
 			e.touch.resetGesture()
 			e.invalidate()
 		case touchScrollCodeX:
+			e.touch.recordNonTapClicks(downClicks, upWin, ev.EventTime, ev.Time)
 			e.touch.resetGesture()
 			if hadSelPill {
 				e.invalidate()
 			}
 		case touchScrollDocY:
+			e.touch.recordNonTapClicks(downClicks, upWin, ev.EventTime, ev.Time)
 			e.finishTouchDocScroll(e.touchWindowPoint(ev), ev.EventTime, ev.Time, hadSelPill)
 		case touchPending:
 			e.touch.resetGesture()
 			if stoppedFling {
+				e.touch.recordNonTapClicks(downClicks, upWin, ev.EventTime, ev.Time)
 				if fromImage {
 					e.touch.suppressImageClick = true
 				}
@@ -480,6 +567,7 @@ func (e *Editor) handleTouchInput(ev canvasinput.Event, read func() string, writ
 			if fromImage {
 				return true
 			}
+			effClicks := e.touch.normalizeClicks(downClicks, downWin, downEventTime, downTime)
 			e.touch.replaying = true
 			e.touch.tapWantsIME = false
 			defer func() {
@@ -491,10 +579,12 @@ func (e *Editor) handleTouchInput(ev canvasinput.Event, read func() string, writ
 			upEv.Kind = canvasinput.PointerUp
 			upEv.X, upEv.Y = downEv.X, downEv.Y
 			upEv.Canceled = false
+			upEv.Clicks = effClicks
 			downEv.Time = ev.Time
+			downEv.Clicks = effClicks
 			e.input(downEv, read, write, open)
 			e.input(upEv, read, write, open)
-			if downEv.Clicks >= 2 {
+			if effClicks >= 2 {
 				e.enterTouchSelectionMode()
 			} else if e.touch.tapWantsIME && !e.ReadOnly {
 				e.touch.imeAllowed = true
@@ -544,6 +634,13 @@ func (e *Editor) handleImageTouchPointer(id string, ev ui.PointerEvent) (openLig
 		hadSelPill := e.touch.hadSelPill
 		stoppedFling := e.touch.stoppedFling
 		downClicks := e.touch.downClicks
+		downEventTime := e.touch.downEventTime
+		downTime := e.touch.downTime
+		downWin := e.touch.downWin
+		upWin := ev.Window
+		if isCancelSentinel(upWin) {
+			upWin = e.touch.lastWin
+		}
 		if ev.Kind == ui.PointerCancel {
 			e.rollbackSyntheticCancelMove(ev.Window)
 			e.touch.suppressImageClick = false
@@ -554,6 +651,7 @@ func (e *Editor) handleImageTouchPointer(id string, ev ui.PointerEvent) (openLig
 			return false
 		}
 		if phase == touchScrollDocY {
+			e.touch.recordNonTapClicks(downClicks, upWin, ev.Time, now)
 			e.finishTouchDocScroll(ev.Window, ev.Time, now, hadSelPill)
 			return false
 		}
@@ -561,7 +659,11 @@ func (e *Editor) handleImageTouchPointer(id string, ev ui.PointerEvent) (openLig
 		if hadSelPill {
 			e.invalidate()
 		}
-		if !stoppedFling && downClicks >= 2 {
+		if stoppedFling {
+			e.touch.recordNonTapClicks(downClicks, upWin, ev.Time, now)
+			return false
+		}
+		if e.touch.normalizeClicks(downClicks, downWin, downEventTime, downTime) >= 2 {
 			e.touch.suppressImageClick = true
 			return true
 		}
@@ -625,12 +727,39 @@ func (e *Editor) applyTouchVerticalScroll(stepY float32) {
 	}
 }
 
+func (e *Editor) canPaste() bool {
+	if e.ReadOnly || e.services == nil {
+		return false
+	}
+	cb := e.services.Clipboard()
+	offered := cb.Formats()
+	if len(offered) == 0 {
+		return cb.Text() != ""
+	}
+	for _, f := range offered {
+		switch f {
+		case fragmentFormat, transfer.Text, transfer.Markdown, transfer.HTML:
+			return true
+		case transfer.PNG:
+			if e.pasteImage != nil {
+				return true
+			}
+		case transfer.FileList:
+			if e.dropFiles != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (e *Editor) handleTouchLongPress() {
 	if e.touch.scrolling() || e.touch.phase == touchHandleDrag {
 		return
 	}
 	pt := e.touch.lastDownDoc
 	e.touch.resetGesture()
+	e.touch.caretMenu = false
 	e.sync()
 	if e.inSideMargin(pt.X, pt.Y) {
 		return
@@ -645,15 +774,26 @@ func (e *Editor) handleTouchLongPress() {
 	e.clearTableCellSel()
 	e.dragging = false
 	e.reveal = false
+	leaf := e.Engine.LeafAt(at)
 	e.selectWord(at)
-	if e.Anchor == e.Caret && at > 0 {
+	if e.Anchor == e.Caret && at > leaf.Start {
 		e.selectWord(at - 1)
 	}
-	if e.Anchor == e.Caret && at < e.Len() {
+	if e.Anchor == e.Caret && at < leaf.End {
 		e.selectWord(at + 1)
 	}
-	e.enterTouchSelectionMode()
+	if e.Anchor != e.Caret {
+		e.enterTouchSelectionMode()
+	} else if !e.ReadOnly && (e.canPaste() || e.Len() > 0) {
+		e.touch.caretMenu = true
+		e.touch.imeAllowed = false
+	}
 	e.invalidate()
+}
+
+func (e *Editor) touchHandlesVisible() bool {
+	return e.phone && !e.printing && e.Anchor != e.Caret && e.suppressSoftKeyboard() &&
+		len(e.blocks.ids) == 0 && !e.tableSel.ok
 }
 
 func (e *Editor) touchHandleRects() (startRect, endRect ui.Rect, ok bool) {
@@ -673,30 +813,200 @@ func (e *Editor) touchHandleRects() (startRect, endRect ui.Rect, ok bool) {
 	return startRect, endRect, true
 }
 
-func (e *Editor) touchHandleAt(x, y float32) (endHandle bool, ok bool) {
+// touchHandleHitRects returns the 44x44 document-space hit boxes and knob
+// centers shared by the sibling handle hit targets, HitsTouchSelectionHandle,
+// and touchHandleAt.
+func (e *Editor) touchHandleHitRects() (startBox, endBox ui.Rect, startCenter, endCenter ui.Point, ok bool) {
+	if !e.touchHandlesVisible() {
+		return ui.Rect{}, ui.Rect{}, ui.Point{}, ui.Point{}, false
+	}
 	startR, endR, valid := e.touchHandleRects()
+	if !valid {
+		return ui.Rect{}, ui.Rect{}, ui.Point{}, ui.Point{}, false
+	}
+	const size = 2 * touchHandleReach
+	startBaseY := startR.Y + startR.H
+	endBaseY := endR.Y + endR.H
+	startCenter = ui.Point{X: startR.X - touchHandleRadius, Y: startBaseY + touchHandleRadius + 2}
+	endCenter = ui.Point{X: endR.X + touchHandleRadius, Y: endBaseY + touchHandleRadius + 2}
+	startBox = ui.Rect{X: startCenter.X - touchHandleReach, Y: startBaseY - 2, W: size, H: size}
+	endBox = ui.Rect{X: endCenter.X - touchHandleReach, Y: endBaseY - 2, W: size, H: size}
+	return startBox, endBox, startCenter, endCenter, true
+}
+
+// HitsTouchSelectionHandle reports whether windowPt (in root/window DIPs)
+// falls on a visible touch selection handle hit box so outer edge gestures
+// such as phone-edge-back yield to the handle.
+func (e *Editor) HitsTouchSelectionHandle(windowPt ui.Point) bool {
+	if e == nil || e.mount == nil || !e.mount.surface.Valid() {
+		return false
+	}
+	startBox, endBox, _, _, ok := e.touchHandleHitRects()
+	if !ok {
+		return false
+	}
+	if e.scrollBounds.H > 0 && (windowPt.Y < e.scrollBounds.Y || windowPt.Y > e.scrollBounds.Y+e.scrollBounds.H) {
+		return false
+	}
+	sb := e.surfaceBounds(e.mount.surface)
+	if windowPt.X < sb.X {
+		return false
+	}
+	docPt := ui.Point{X: windowPt.X - sb.X, Y: windowPt.Y - sb.Y}
+	if e.viewport > 0 {
+		visTop := e.Scroll.Y() - 24
+		visBot := e.Scroll.Y() + e.viewport + 24
+		if startBox.Y+startBox.H < visTop || startBox.Y > visBot {
+			startBox = ui.Rect{}
+		}
+		if endBox.Y+endBox.H < visTop || endBox.Y > visBot {
+			endBox = ui.Rect{}
+		}
+	}
+	return startBox.Contains(docPt) || endBox.Contains(docPt)
+}
+
+func (e *Editor) touchHandleAt(x, y float32) (endHandle bool, ok bool) {
+	startBox, endBox, startC, endC, valid := e.touchHandleHitRects()
 	if !valid {
 		return false, false
 	}
-	distSq := func(px, py float32) float32 {
-		dx, dy := x-px, y-py
-		return dx*dx + dy*dy
-	}
-	reachSq := touchHandleReach * touchHandleReach
-	endBaseY := endR.Y + endR.H
-	startBaseY := startR.Y + startR.H
-	endDist := reachSq + 1
-	if y >= endBaseY-2 {
-		endDist = distSq(endR.X+touchHandleRadius, endBaseY+touchHandleRadius+2)
-	}
-	startDist := reachSq + 1
-	if y >= startBaseY-2 {
-		startDist = distSq(startR.X-touchHandleRadius, startBaseY+touchHandleRadius+2)
-	}
-	if endDist > reachSq && startDist > reachSq {
+	pt := ui.Point{X: x, Y: y}
+	inStart := startBox.Contains(pt)
+	inEnd := endBox.Contains(pt)
+	if !inStart && !inEnd {
 		return false, false
 	}
-	return endDist <= startDist, true
+	if inStart && !inEnd {
+		return false, true
+	}
+	if inEnd && !inStart {
+		return true, true
+	}
+	distSq := func(a, b ui.Point) float32 {
+		dx, dy := a.X-b.X, a.Y-b.Y
+		return dx*dx + dy*dy
+	}
+	return distSq(pt, endC) <= distSq(pt, startC), true
+}
+
+func (e *Editor) handleTouchHandlePointer(endHandle bool, ev ui.PointerEvent, surface ui.Element) {
+	switch ev.Kind {
+	case ui.PointerPress:
+		if ev.Button != 0 {
+			return
+		}
+		e.outlineState.jump = outlineJump{}
+		e.stopTouchFling()
+		e.beginTouchHandleDrag(endHandle, ev.Clicks, ev.Window)
+		sb := e.surfaceBounds(surface)
+		e.pointer = ui.Point{X: ev.Window.X - sb.X, Y: ev.Window.Y - sb.Y}
+		e.pointerWindow = ev.Window
+		e.invalidate()
+	case ui.PointerMove:
+		if e.touch.phase != touchHandleDrag || isCancelSentinel(ev.Window) {
+			return
+		}
+		e.touch.lastWin = ev.Window
+		e.captureTouchMoveUndo(ev.Window, true)
+		sb := e.surfaceBounds(surface)
+		docX, docY := ev.Window.X-sb.X, ev.Window.Y-sb.Y
+		e.pointer = ui.Point{X: docX, Y: docY}
+		e.pointerWindow = ev.Window
+		e.updateTouchHandleDrag(docX, docY)
+		e.invalidate()
+	case ui.PointerRelease:
+		if e.touch.phase != touchHandleDrag {
+			return
+		}
+		now := time.Time{}
+		if e.services != nil {
+			now = e.services.Now()
+		}
+		upWin := ev.Window
+		if isCancelSentinel(upWin) {
+			upWin = e.touch.lastWin
+		}
+		e.touch.recordNonTapClicks(e.touch.downClicks, upWin, ev.Time, now)
+		e.touch.resetGesture()
+		e.invalidate()
+	case ui.PointerCancel:
+		if e.touch.phase != touchHandleDrag {
+			return
+		}
+		e.rollbackSyntheticCancelMove(ev.Window)
+		e.touch.resetGesture()
+		e.invalidate()
+	}
+}
+
+func (e *Editor) touchHandleTarget(key string, endHandle bool, surface ui.Element, layoutUpdate *ui.Signal[uint64]) {
+	const size = 2 * touchHandleReach
+	box := ui.Box().Key(key).KeepFocus().Style(
+		s.Position(s.Absolute),
+		s.Width(size),
+		s.Height(size),
+		s.Left(func() float32 {
+			layoutUpdate.Get()
+			startBox, endBox, _, _, ok := e.touchHandleHitRects()
+			if !ok {
+				return -size * 2
+			}
+			if endHandle {
+				return endBox.X
+			}
+			return startBox.X
+		}),
+		s.Top(func() float32 {
+			layoutUpdate.Get()
+			startBox, endBox, _, _, ok := e.touchHandleHitRects()
+			if !ok {
+				return -size * 2
+			}
+			if endHandle {
+				return endBox.Y
+			}
+			return startBox.Y
+		}),
+	)
+	box.HitTest(func(x, y float32, r ui.Rect) bool {
+		startBox, endBox, startC, endC, ok := e.touchHandleHitRects()
+		if !ok {
+			return false
+		}
+		own, other := startBox, endBox
+		if endHandle {
+			own, other = endBox, startBox
+		}
+		docPt := ui.Point{X: own.X + (x - r.X), Y: own.Y + (y - r.Y)}
+		if !other.Contains(docPt) {
+			return true
+		}
+		distSq := func(a, b ui.Point) float32 {
+			dx, dy := a.X-b.X, a.Y-b.Y
+			return dx*dx + dy*dy
+		}
+		if endHandle {
+			return distSq(docPt, endC) <= distSq(docPt, startC)
+		}
+		return distSq(docPt, startC) < distSq(docPt, endC)
+	})
+	box.OnPointer(func(ev ui.PointerEvent) {
+		e.handleTouchHandlePointer(endHandle, ev, surface)
+	})
+}
+
+func (e *Editor) mountTouchHandleTargets(surface ui.Element, layoutUpdate *ui.Signal[uint64]) {
+	ui.DynamicOn(func() bool {
+		layoutUpdate.Get()
+		return e.touchHandlesVisible()
+	}, func(shown bool) {
+		if !shown {
+			return
+		}
+		e.touchHandleTarget("touch-handle-start", false, surface, layoutUpdate)
+		e.touchHandleTarget("touch-handle-end", true, surface, layoutUpdate)
+	})
 }
 
 func (e *Editor) updateTouchHandleDrag(x, y float32) {
@@ -754,7 +1064,10 @@ func paintTouchTeardrop(p *ui.Painter, x, y float32, c s.Color, lean float32) {
 }
 
 func (e *Editor) phoneSelectionBarVisible() bool {
-	if !e.phone || e.printing || !e.focused || len(e.blocks.ids) > 0 || e.tableSel.ok || e.Anchor == e.Caret || e.dragging || e.touch.scrolling() || e.touch.phase == touchHandleDrag || (e.scrollGlide.active && e.scrollGlide.fling) {
+	if !e.phone || e.printing || !e.focused || len(e.blocks.ids) > 0 || e.tableSel.ok || e.dragging || e.touch.scrolling() || e.touch.phase == touchHandleDrag || (e.scrollGlide.active && e.scrollGlide.fling) {
+		return false
+	}
+	if e.Anchor == e.Caret && !(e.touch.caretMenu && !e.ReadOnly && (e.Len() > 0 || e.canPaste())) {
 		return false
 	}
 	if e.slashOpen || e.menuOpen || e.linkOpen || e.ctxMenuOpen || e.inlineEditing != "" || e.mark != nil {
@@ -771,23 +1084,48 @@ func (e *Editor) phoneSelectionBar(surface ui.Element) {
 	sel := e.Selection().Range
 	first, _, ok := e.BoundsForRange(ui.TextInputRange{Start: sel.Start, End: sel.Start})
 	if !ok {
-		return
+		if !e.touch.caretMenu {
+			return
+		}
+		if len(e.rows) > 0 {
+			r0 := e.indexedRow(0)
+			first = ui.Rect{X: r0.x, Y: r0.y, H: max(20, r0.rect.H)}
+		} else {
+			first = ui.Rect{X: e.padding, Y: e.header.titleTop, H: 20 * e.zoomFactor()}
+		}
 	}
-	last, _, _ := e.BoundsForRange(ui.TextInputRange{Start: sel.End, End: sel.End})
+	last := first
+	if sel.End != sel.Start {
+		if l, _, okL := e.BoundsForRange(ui.TextInputRange{Start: sel.End, End: sel.End}); okL {
+			last = l
+		}
+	}
 	type action struct {
 		key   string
 		label string
 		cmd   string
 	}
 	actions := make([]action, 0, 4)
-	if !e.ReadOnly {
-		actions = append(actions, action{"phone-sel:cut", i18n.T("剪切"), "cut"})
+	if e.Anchor == e.Caret {
+		if e.canPaste() {
+			actions = append(actions, action{"phone-sel:paste", i18n.T("粘贴"), "paste"})
+		}
+		if e.Len() > 0 {
+			actions = append(actions, action{"phone-sel:all", i18n.T("全选"), "selectAll"})
+		}
+		if len(actions) == 0 {
+			return
+		}
+	} else {
+		if !e.ReadOnly {
+			actions = append(actions, action{"phone-sel:cut", i18n.T("剪切"), "cut"})
+		}
+		actions = append(actions, action{"phone-sel:copy", i18n.T("复制"), "copy"})
+		if !e.ReadOnly {
+			actions = append(actions, action{"phone-sel:paste", i18n.T("粘贴"), "paste"})
+		}
+		actions = append(actions, action{"phone-sel:all", i18n.T("全选"), "selectAll"})
 	}
-	actions = append(actions, action{"phone-sel:copy", i18n.T("复制"), "copy"})
-	if !e.ReadOnly {
-		actions = append(actions, action{"phone-sel:paste", i18n.T("粘贴"), "paste"})
-	}
-	actions = append(actions, action{"phone-sel:all", i18n.T("全选"), "selectAll"})
 
 	const pillH float32 = 38
 	estW := float32(14)
@@ -852,7 +1190,12 @@ func (e *Editor) phoneSelectionBar(surface ui.Element) {
 					s.Hover(s.Background(pal.hoverBg)),
 				)
 				btn.OnClick(func() {
+					hadCaretMenu := e.touch.caretMenu
+					e.touch.caretMenu = false
 					e.Command(cmd, true)
+					if hadCaretMenu {
+						e.invalidate()
+					}
 				})
 				btn.Children(func() {
 					ui.Text(act.label).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(pal.text), s.SingleLine(true))

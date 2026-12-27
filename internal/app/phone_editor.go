@@ -101,6 +101,9 @@ func (p *phoneUI) page(d *document) {
 			var lastAt time.Time
 			var down, swiping bool
 			ui.Box().Key("phone-edge-back").Style(s.Position(s.Absolute), s.Left(-7), s.Top(0), s.Bottom(0), s.Width(26)).
+				HitTest(func(x, y float32, _ ui.Rect) bool {
+					return d.loadErr != nil || d.source || !phoneTextDocument(d.rel) || !d.ed.HitsTouchSelectionHandle(ui.Point{X: x, Y: y})
+				}).
 				DragAxis(s.Horizontal).OnPointer(func(ev ui.PointerEvent) {
 				now := c.Now()
 				switch ev.Kind {
