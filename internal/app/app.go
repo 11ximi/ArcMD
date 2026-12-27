@@ -294,6 +294,7 @@ type App struct {
 	settingsTab          string
 	settingsSpaceOffline map[string]bool
 	shortcutQuery        string
+	typing               typedText // has the keyboard, or had it last
 	moreMenuOpen         bool
 	codeMaxHBuf          string
 	imageMaxHBuf         string
@@ -310,6 +311,9 @@ type App struct {
 	docTheme    *ui.Theme
 	chromeTheme *ui.Theme
 	paperDark   bool
+	// shade is the set of colors the window came to rest in last; while
+	// paging between spaces, paperShade is already the one it moves to.
+	shade, paperShade shade
 	// pickFiles, when set, asks for pictures in place of the system's
 	// dialog: tests answer it.
 	pickFiles func(done func(paths []string))
@@ -626,7 +630,7 @@ func (a *App) firstRun() error {
 		sp.Theme.Noise = 1
 	}
 	if docs, _ := vault.List(root); len(docs) == 0 {
-		if err := vault.Write(root, "Welcome.md", welcome); err != nil {
+		if err := vault.Write(root, "Welcome.md", i18n.Keys(welcome)); err != nil {
 			return err
 		}
 		if err := vault.Write(root, "Journal/Ideas.md", ideas); err != nil {
@@ -1160,7 +1164,7 @@ func (a *App) flushCurrent() bool {
 	if a.doc.isMDZ() {
 		a.doc.mdz.unmarkAll()
 	} else {
-		a.doc.ed.UnmarkText()
+		a.doc.ed.LeavePreedit()
 	}
 	if err := a.doc.save(); err != nil {
 		if errors.Is(err, errConflict) || errors.Is(err, errMissing) {
@@ -2642,7 +2646,7 @@ func (a *App) exportMarkdown() {
 	if a.doc == nil || a.doc.loadErr != nil || a.doc.isWhiteboard() || a.doc.isPDF() || a.doc.isBook() || a.doc.isMDZ() || a.doc.isDatabase() {
 		return
 	}
-	a.doc.ed.UnmarkText()
+	a.doc.ed.LeavePreedit()
 	a.doc.ed.FlushNoteSection()
 	if a.doc.sourcePreviewEd != nil {
 		a.doc.sourcePreviewEd.UnmarkText()

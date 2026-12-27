@@ -13,11 +13,28 @@ import (
 
 var dismissCanceledIME = DismissNativeIME
 
+// StubIMEDismissal has tests of other packages see when the input method is
+// told to end its composition. The returned function undoes it.
+func StubIMEDismissal(told func()) (restore func()) {
+	old := dismissCanceledIME
+	dismissCanceledIME = told
+	return func() { dismissCanceledIME = old }
+}
+
 // Only editor-initiated cancellation needs to notify the input method.
 // Clear our marked range first: AppKit can call back synchronously.
 func (e *Editor) cancelPreedit() {
 	e.cancelComposition()
 	if e.focused {
+		dismissCanceledIME()
+	}
+}
+
+// LeavePreedit keeps what an input method composes as it is, and has the input
+// method end there too, or it puts the text in again at the next caret.
+func (e *Editor) LeavePreedit() {
+	if e.Composing() {
+		e.UnmarkText()
 		dismissCanceledIME()
 	}
 }
@@ -79,10 +96,7 @@ func (e *Editor) handleZoomInput(ev canvasinput.Event) bool {
 func (e *Editor) handleContextMenuPress(x, y float32) {
 	e.tableHint = tableSelection{}
 	e.pointer = ui.Point{X: x, Y: y}
-	if _, composing := e.MarkedRange(); composing {
-		DismissNativeIME()
-		e.UnmarkText()
-	}
+	e.LeavePreedit()
 	if e.inInlineMathPopover(x, y) {
 		return
 	}
@@ -124,6 +138,9 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 		return true
 	}
 	e.sync()
+	if ev.Kind == canvasinput.PointerDown {
+		e.LeavePreedit()
+	}
 	if ev.Button == 0 {
 		switch ev.Kind {
 		case canvasinput.PointerDown:

@@ -387,7 +387,7 @@ func (a *App) ensureSourcePreviewEditor(d *document) bool {
 	return false
 }
 
-func (a *App) flushPendingCodeToPreview(d *document) {
+func (d *document) flushPendingCodeToPreview() {
 	if d.sourcePreviewEd == nil || d.sourcePreviewEd.Composing() || d.sourceRichReplacePending || d.preview == d.sourcePreviewText {
 		return
 	}
@@ -419,7 +419,7 @@ func (a *App) syncPreviewToCode(d *document) (float32, float32, bool) {
 	if (d.previewClickPending || d.sourceActiveSide == sourceSidePreview) &&
 		d.sourcePreviewDirty && !d.sourceRichReplacePending && d.preview != d.sourcePreviewText &&
 		d.sourcePreviewEd.Version() == d.sourcePreviewSyncedVer {
-		a.flushPendingCodeToPreview(d)
+		d.flushPendingCodeToPreview()
 	}
 
 	richEdited := false
@@ -549,7 +549,7 @@ func (a *App) syncCodeToPreview(d *document, created bool) {
 			if !clicked && wait > 0 {
 				c.After(wait, a.modelChanged)
 			} else {
-				a.flushPendingCodeToPreview(d)
+				d.flushPendingCodeToPreview()
 				updated = true
 			}
 		}
@@ -1057,7 +1057,7 @@ func (a *App) sourceEditorBody(d *document, pg editor.Page, metrics *ui.Signal[s
 		viewport.Children(func() {
 			draft := ui.NewSignal(d.preview)
 			ta := ui.TextAreaBase(draft)
-			if !d.previewCaretPending && (d.sourceSelStart > 0 || d.sourceSelEnd > 0 || d.sourceCaret > 0) {
+			if !d.previewCaretPending {
 				maxR := utf8.RuneCountInString(d.preview)
 				selA := min(max(d.sourceSelStart, 0), maxR)
 				selB := min(max(d.sourceSelEnd, 0), maxR)
@@ -1429,7 +1429,9 @@ func (a *App) sourceEditorBody(d *document, pg editor.Page, metrics *ui.Signal[s
 			// scrolling inside it does not reinstall ranges on the native field.
 			window := ui.NewMemo(func() [2]int {
 				l := lines.Get()
-				top := max(float32(0), d.previewScroll.Y()-padTop)
+				// The document's own scroll position may still be of the view
+				// before this one.
+				top := max(float32(0), l.ScrollY-padTop)
 				const group = 32
 				first, last := l.At(top), l.At(top+size.Get().Height)
 				return [2]int{max(0, first/group*group-1), (last/group + 1) * group}

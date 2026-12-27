@@ -821,7 +821,7 @@ func (a *App) placeEntry(rel, dir string, index int) {
 		a.notify("移动 %s 失败。%v", path.Base(rel), err)
 		return
 	}
-	defer a.offerUndo(i18n.T("已移到「")+folderName(sp, dir)+"」", path.Base(to), func() {
+	defer a.offerUndo(fmt.Sprintf(i18n.T("已移到「%s」"), folderName(sp, dir)), path.Base(to), func() {
 		if a.state.ActiveSpace() != sp {
 			a.notify("「%s」已不在当前空间，无法撤销移动。", path.Base(to))
 			return
@@ -1057,7 +1057,7 @@ func (a *App) floatingDragCard(row dragRow, pose *ui.Signal[dragCardPose]) {
 		})
 		card.Children(func() {
 			if row.dir {
-				folderGlyph(a.look, row.openFolder, row.holdsOpen)
+				folderGlyph(func() spaceLook { return a.look }, row.openFolder, row.holdsOpen)
 			} else if icon := fileIcon(row.rel, row.title, a.sidebarRowIconSize()); icon != (ui.Element{}) {
 				icon.Style(ui.LiveOpacity(func() float32 {
 					a.watchModel()

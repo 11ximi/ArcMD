@@ -103,20 +103,22 @@ type preview struct {
 	closing   bool
 	closingAt time.Time
 	leftAt    time.Time
-	// The folder's documents, the search and the row picked; extended
-	// once typed or arrowed in, when only Escape, a pick or a click
-	// elsewhere closes it.
+	// The folder's documents, the search, the row picked and where the
+	// list is scrolled to; extended once typed or arrowed in, when only
+	// Escape, a pick or a click elsewhere closes it.
 	items    []previewItem
 	query    string
 	selected int
+	scroll   *ui.ScrollState
 	extended bool
 	// thumbs are the documents the thumbnails draw, by space and path,
 	// with the time their file was changed, bounded in LRU order.
 	thumbs     map[string]thumb
 	thumbOrder []string
 	// refocus gives the editor the keys back once the search field had
-	// them.
+	// them. Only the preview of a folder has a field.
 	refocus bool
+	field   ui.Element
 	// suppress prevents the hover preview from popping up on a row the user
 	// just clicked until the pointer leaves that row; pointer tracks whichever
 	// sidebar row is currently under the pointer (expanded folders included).
@@ -149,11 +151,12 @@ func (a *App) leavePreviewRow(id place) {
 
 func (a *App) previewView() {
 	// The search field keeps its focus while hover timers and filtering run.
-	ui.DynamicOn(func() *previewTarget {
-		a.watchModel()
-		return a.preview.shown
-	}, func(target *previewTarget) {
-		if target != nil {
+	type card struct {
+		target *previewTarget
+		shade  shade
+	}
+	modelView(a, func() card { return card{a.preview.shown, a.shade} }, func() {
+		if a.preview.shown != nil {
 			a.previewCard()
 		}
 	})
@@ -258,13 +261,16 @@ func (a *App) openPreview(t previewTarget) {
 	} else if a.thumbOf(t.space, t.rel) == nil {
 		return
 	}
-	if p.shown == nil || p.closing {
+	if t.kind == previewDoc {
+		a.leavePreviewField()
+	} else if p.shown == nil || p.closing || p.shown.kind == previewDoc {
 		p.refocus = a.doc != nil && a.doc.ed.Focused()
 	}
 	tt := t
 	p.shown, p.closing, p.leftAt = &tt, false, time.Time{}
 	a.modelChanged()
 	p.query, p.selected, p.extended = "", 0, false
+	p.scroll = ui.NewScrollState()
 }
 
 // dismissPreview closes any open preview without restoring focus to the
@@ -317,11 +323,18 @@ func (a *App) closePreview(now time.Time) {
 	if p.hover != nil && p.shown.same(*p.hover) {
 		p.suppress = place{p.hover.space.ID, p.hover.rel}
 	}
-	if p.refocus && a.doc != nil {
+	a.leavePreviewField()
+	a.modelChanged()
+}
+
+// leavePreviewField gives the editor the keys back that the search field took
+// from it, unless something else has them by now, such as the command bar.
+func (a *App) leavePreviewField() {
+	p := &a.preview
+	if p.refocus && a.doc != nil && p.field.Focused() {
 		a.doc.ed.Focus()
 	}
 	p.refocus = false
-	a.modelChanged()
 }
 
 // folderItems are the documents under the folder rel of the space, at any
@@ -746,10 +759,11 @@ func (a *App) folderPreview() {
 		in := a.textInput(&p.query).Placeholder(i18n.T("搜索 ") + path.Base(t.rel) + "…")
 		in.Style(s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0), s.TextColor(p.col.title), s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent), s.FontSize(13)).Label(i18n.T("搜索文件夹"))
 
+		p.field = in.Element
 		if !p.closing {
 			in.AutoFocus()
 		}
-		in.OnChange(func() { p.extended, p.selected = true, 0; a.modelChanged() })
+		in.OnChange(func() { p.extended, p.selected = true, 0; p.scroll.ScrollTo(0, 0); a.modelChanged() })
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Mods != 0 {
 				return false
@@ -782,8 +796,9 @@ func (a *App) folderPreview() {
 			ui.Text(i18n.T("没有符合搜索的文档 🤔")).Style(s.FontSize(13), s.TextColor(p.col.muted), s.MaxWidth(192), s.TextAlign(s.Center), s.AlignSelf(s.Center), s.Margin(24, 0, 0, 0))
 			return
 		}
-		list := ui.ScrollView().Key("preview-rows").Style(s.Grow(1), s.MinHeight(0), s.Padding(previewListInset, 0, previewListInset, 0))
+		list := ui.ScrollView().Key("preview-rows").TrackScroll(p.scroll).Style(s.Grow(1), s.MinHeight(0), s.Padding(previewListInset, 0, previewListInset, 0))
 		now := c.Now()
+		rows := make([]ui.Element, len(shown))
 		list.Children(func() {
 			for i, it := range shown {
 				row := ui.Row().Key("item:"+it.rel).Style(s.Height(previewRowPitch), s.NoShrink(true), s.Padding(0, previewSideInset, 0, previewSideInset), s.Cursor(s.CursorPointer)).Role(ui.RoleButton).Label(it.title)
@@ -807,9 +822,7 @@ func (a *App) folderPreview() {
 						})
 					})
 				})
-				if i == p.selected {
-					row.ScrollIntoView(ui.ScrollIntoViewOptions{})
-				}
+				rows[i] = row
 				a.contextMenu(row, func(m *editor.PopupMenu) {
 					p.extended = true
 					menuItem(m, iconFile, i18n.T("打开")).OnClick(func() {
@@ -823,6 +836,15 @@ func (a *App) folderPreview() {
 					a.pickPreview(it.rel)
 				})
 			}
+		})
+		// The arrow keys take the list along. Made anew, as when the desktop
+		// turns dark, it stays where it is.
+		picked := p.selected
+		ui.Watch(func() int { a.watchModel(); return p.selected }, func(i, _ int) {
+			if i != picked && i < len(rows) {
+				rows[i].ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+			}
+			picked = i
 		})
 	})
 }

@@ -412,16 +412,18 @@ func (a *App) pageFooterFor(d *document) {
 		rev                      uint64
 		location                 place
 		blank, dark, noBacklinks bool
+		shade                    shade
 	}
 	ui.DynamicOn(func() footer {
 		a.watchModel()
 		data := a.settledFooter(d)
-		return footer{data.liveRevision, data.location, d.ed.Blank(), a.paperDark, a.prefs != nil && a.prefs.HideBacklinks}
+		return footer{data.liveRevision, data.location, d.ed.Blank(), a.paperDarkForDoc(d), a.prefs != nil && a.prefs.HideBacklinks, a.paperShade}
 	}, func(footer) { a.drawPageFooter(d) })
 }
 
 func (a *App) drawPageFooter(d *document) {
-	pg := pageStyle(a.paperDark)
+	dark := a.paperDarkForDoc(d)
+	pg := pageStyle(dark)
 	data := &d.footer
 	tags, hits := data.tags, data.hits
 	hideBacklinks := a.prefs != nil && a.prefs.HideBacklinks
@@ -437,7 +439,7 @@ func (a *App) drawPageFooter(d *document) {
 			ui.Row().Key("page-tags").Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				ui.Icon(iconHash).Style(style.FontSize(14), style.TextColor(style.Palette.TextMuted))
 				for _, tag := range tags {
-					bs := a.tagBadgeFor(d, tag, a.paperDark)
+					bs := a.tagBadgeFor(d, tag, dark)
 					bg := bs.Fill
 					chip := ui.ButtonBase().Key("tag:"+tag).Style(style.Height(24), style.PaddingStart(9), style.PaddingEnd(10), style.Gap(5), style.Radius(6), style.Align(style.Center), style.Cursor(style.CursorPointer)).Label(i18n.T("标签 ") + tag)
 					chip.Style(style.Hover(style.Background(bs.HoverFill)))
@@ -486,7 +488,7 @@ func (a *App) drawPageFooter(d *document) {
 			menuItem(m, iconEyeOff, i18n.T("隐藏底部反向链接")).OnClick(hideBacklinksAction)
 		})
 		if len(hits) == 0 {
-			ui.Text(i18n.T("还没有文档链接到这里。在其他文档中输入 [[ 即可链接到「")+d.title()+"」。").Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted.Alpha(0.8)))
+			ui.Text(fmt.Sprintf(i18n.T("还没有文档链接到这里。在其他文档中输入 [[ 即可链接到「%s」。"), d.title())).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted.Alpha(0.8)))
 			return
 		}
 		for _, h := range hits {

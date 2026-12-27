@@ -397,7 +397,6 @@ func (a *App) toggleDim() {
 // top to drag the window by and to leave.
 func (a *App) focusView() {
 	c := ui.Current()
-	t := c.Theme()
 	ui.Column().Key("focus").Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 8, 8, 8)).Children(func() {
 		top := ui.Row().Key("focus-bar").Style(
 			s.Height(func() float32 { return max(c.TitleBar().Get().Height, 36) }),
@@ -462,7 +461,7 @@ func (a *App) focusView() {
 				})
 			})
 		})
-		card := ui.Themed(func() *ui.Theme { a.watchModel(); return a.documentTheme(a.paperDark) }).Key("card").Style(s.Grow(1), s.MinHeight(0), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: cardShadow(t)}), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.35)), s.Overflow(s.Clip))
+		card := ui.Themed(func() *ui.Theme { a.watchModel(); return a.documentTheme(a.paperDark) }).Key("card").Style(s.Grow(1), s.MinHeight(0), s.Radius(10), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: cardShadowTone}), s.BorderWidth(1), s.BorderColor(s.Palette.Border.Alpha(0.35)), s.Overflow(s.Clip))
 		card.Children(func() {
 			ui.DynamicOn(func() documentPresentation { return a.pagePresentation(a.doc) }, func(documentPresentation) {
 				if a.updates.whatsNewOpen {
@@ -566,7 +565,7 @@ func (a *App) documentEditor(d *document, width float32, focus bool) {
 			commentPopOpen:   d.commentsPopoverOpen,
 			commentComposing: d.commentsComposing,
 			canComment:       a.canStartComment(d),
-			dark:             ui.Current().Theme().Dark,
+			dark:             a.paperDarkForDoc(d),
 			readOnly:         d.ed.ReadOnly,
 			resizing:         a.dockSliding || a.qa.resizing || a.splitResizing || a.sidebarResize.dragging,
 		}
@@ -628,13 +627,7 @@ func (a *App) editorOptionsFor(width float32, focus bool, d *document) editor.Op
 		uploadToHost = func(id string, inlineAt int, url string) { a.uploadSingleImageToHost(d, id, inlineAt, url) }
 	}
 
-	dark := a.paperDark
-	if a.inWindow(d) {
-		if c := ui.Current(); c != nil {
-			dark = c.Theme().Dark
-		}
-	}
-
+	dark := a.paperDarkForDoc(d)
 	opts := editor.Options{
 		OnDocumentChange:   func() { a.onEditorDocumentChange(d) },
 		BookmarkGeneration: a.bookmarkGen,
