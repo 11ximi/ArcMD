@@ -1299,19 +1299,21 @@ func (e *Editor) updateTouchHandleDrag(x, y float32) {
 	if !ok {
 		return
 	}
+	// Keep at least one whole grapheme selected. A single UTF-16 unit
+	// can fall inside a surrogate pair and collapse the selection,
+	// removing the handle while the finger is still dragging it.
+	sel := e.Selection().Range
 	if e.touch.handleEnd {
-		lo := min(e.Anchor, e.Caret)
-		if e.Anchor <= e.Caret {
-			lo = e.Anchor
+		if at <= sel.Start {
+			at = e.boundary(sel.Start, 1)
 		}
-		e.SetSelection(lo, max(lo+1, min(e.Len(), at)))
+		e.SetSelection(sel.Start, min(e.Len(), at))
 		return
 	}
-	hi := max(e.Anchor, e.Caret)
-	if e.Anchor >= e.Caret {
-		hi = e.Anchor
+	if at >= sel.End {
+		at = e.boundary(sel.End, -1)
 	}
-	e.SetSelection(hi, min(hi-1, max(0, at)))
+	e.SetSelection(sel.End, max(0, at))
 }
 
 func (e *Editor) paintTouchSelectionHandles(p *ui.Painter, bounds ui.Rect, t *ui.Theme) {

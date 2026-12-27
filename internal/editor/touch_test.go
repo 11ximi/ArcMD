@@ -2953,3 +2953,62 @@ func TestTouchPhase8SetComposingRegionPreservesCaretMenuAndPaste(t *testing.T) {
 		}
 	})
 }
+
+func TestTouchHandleKeepsWholeGraphemeWhenCrossingAnchor(t *testing.T) {
+	for _, tc := range []struct {
+		word, want string
+		dragStart  bool
+	}{
+		{"😀abc", "😀", false},
+		{"e\u0301abc", "e\u0301", false},
+		{"abc👍🏽", "👍🏽", true},
+		{"abce\u0301", "e\u0301", true},
+		{"中文词", "中", false},
+	} {
+		t.Run(tc.word, func(t *testing.T) {
+			e, tt := newTouchTester("test "+tc.word+" next", touchTestOpts{phone: true})
+			pt := docPointFor(t, e, tt, 7)
+			tt.FingerDown(pt)
+			tt.Advance(600 * time.Millisecond)
+			tt.FingerUp(pt)
+			tt.Advance(400 * time.Millisecond)
+
+			before := e.Selection().Range
+			if got := e.slice(before.Start, before.End); got != tc.word {
+				t.Fatalf("long press selected %q, want %q", got, tc.word)
+			}
+			b, found := tt.Find("文档")
+			_, _, start, end, ok := e.touchHandleHitRects()
+			if !found || !ok {
+				t.Fatal("missing selection handles")
+			}
+			from, to, offset := end, start, before.End
+			if tc.dragStart {
+				from, to, offset = start, end, before.Start
+			}
+			back, _, ok := e.BoundsForRange(ui.TextInputRange{Start: offset, End: offset})
+			if !ok {
+				t.Fatal("missing original caret bounds")
+			}
+			tt.FingerDown(ui.Point{X: b.X + from.X, Y: b.Y + from.Y})
+			tt.FingerMove(ui.Point{X: b.X + to.X, Y: b.Y + to.Y})
+			tt.Advance(16 * time.Millisecond)
+			minimum := e.Selection().Range
+			if got := e.slice(minimum.Start, minimum.End); got != tc.want {
+				t.Errorf("smallest selection is %q, want %q", got, tc.want)
+			}
+
+			// The same finger must still own the handle after crossing the anchor.
+			release := ui.Point{X: b.X + back.X, Y: b.Y + from.Y}
+			tt.FingerMove(release)
+			tt.FingerUp(release)
+			tt.Frame()
+			if got := e.Selection().Range; got != before {
+				t.Errorf("dragging back selected %v, want %v", got, before)
+			}
+			if _, ok := tt.Find("复制"); !ok {
+				t.Error("missing Copy action after releasing the handle")
+			}
+		})
+	}
+}
