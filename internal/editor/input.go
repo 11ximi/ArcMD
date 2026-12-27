@@ -135,7 +135,7 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 		if e.clearCaretMenu() {
 			e.invalidate()
 		}
-		e.touch.suppressNextCaretMenu = false
+		e.clearCaretMenuSuppress()
 	}
 	if ev.Button == 0 {
 		switch ev.Kind {
@@ -574,6 +574,7 @@ func (e *Editor) command(command string, read func() string, write func(string))
 		}
 	}
 	if command == "selectAll" {
+		e.UnmarkText()
 		if len(e.blocks.ids) > 0 {
 			e.SelectAllBlocks()
 			return true
@@ -593,6 +594,9 @@ func (e *Editor) command(command string, read func() string, write func(string))
 		e.copySelection(write)
 		e.ReplaceText(nil, "")
 	case "paste":
+		if !e.ReadOnly {
+			e.UnmarkText()
+		}
 		if _, _, cell, ok := e.selectedTableCell(); ok && cell != nil {
 			if leaf, ok := e.Engine.LeafByID(cell.ID); ok {
 				e.SetSelection(leaf.Start, leaf.End)
@@ -606,6 +610,7 @@ func (e *Editor) command(command string, read func() string, write func(string))
 		if e.ReadOnly {
 			return true
 		}
+		e.UnmarkText()
 		if _, _, cell, ok := e.selectedTableCell(); ok && cell != nil {
 			if leaf, ok := e.Engine.LeafByID(cell.ID); ok {
 				e.SetSelection(leaf.Start, leaf.End)
@@ -666,7 +671,7 @@ func (e *Editor) key(ev canvasinput.Event, read func() string, write func(string
 	mods, key := ev.Mods, ev.Key
 	e.readOnlySpace = false
 	e.touch.suppressImageClick = false
-	e.touch.suppressNextCaretMenu = false
+	e.clearCaretMenuSuppress()
 	e.clearCaretMenu()
 	e.touch.clickOffset = 0
 	if e.phone && !e.ReadOnly && !e.touch.imeAllowed && mods&(ui.Cmd|ui.Ctrl|ui.Alt) == 0 && key != ui.KeyUnknown && key != ui.KeyEscape && key != ui.KeyBack {
@@ -898,7 +903,14 @@ handleTableCellPassedThrough:
 		return true
 	}
 	if _, composing := e.MarkedRange(); composing {
-		if key == ui.KeyEscape || (mods == ui.Cmd && key == ui.KeyZ && !e.ReadOnly) {
+		if key == ui.KeyEscape {
+			e.cancelPreedit()
+			return true
+		}
+		if mods == ui.Cmd && key == ui.KeyZ && !e.ReadOnly {
+			if e.markUntouched {
+				return e.command("undo", read, write)
+			}
 			e.cancelPreedit()
 			return true
 		}

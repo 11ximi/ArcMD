@@ -2183,13 +2183,23 @@ func TestTouchPhase8EditModeCaretPasteAndIME(t *testing.T) {
 		}
 		e.SetSelection(6, 6)
 
-		// 2. Active composition.
+		// 2. Active composition commits/unmarks preedit and opens caretMenu (unified with handleTouchLongPress).
 		tt.Compose("pin", 3)
-		(editorTextInput{e}).Command("paste", false)
-		if e.touch.caretMenu {
-			t.Fatal("Command bridge must not open caretMenu during active composition")
+		if !e.Composing() {
+			t.Fatal("expected active composition before Command bridge")
 		}
-		e.UnmarkText()
+		if (editorTextInput{e}).Command("paste", false) {
+			t.Fatal("editorTextInput.Command(paste, false) must return false on phone")
+		}
+		tt.Frame()
+		if e.Composing() || !e.touch.caretMenu {
+			t.Fatalf("Command bridge during active composition must commit preedit and open caretMenu: composing=%v caretMenu=%v", e.Composing(), e.touch.caretMenu)
+		}
+		if !strings.Contains(e.Text(), "pin") {
+			t.Fatalf("expected committed preedit in text, got %q", e.Text())
+		}
+		e.clearCaretMenu()
+		tt.Frame()
 
 		// 3. Active scroll.
 		e.touch.phase = touchScrollDocY
@@ -2423,6 +2433,502 @@ func TestTouchPhase8ExternalMouseHandleAndCaretMenu(t *testing.T) {
 		tt.Frame()
 		if e.touch.caretMenu || e.touch.caretCanPaste {
 			t.Fatalf("external mouse click on body did not close caretMenu: menu=%v canPaste=%v", e.touch.caretMenu, e.touch.caretCanPaste)
+		}
+	})
+}
+
+func TestTouchPhase8BrowseDismissDoesNotLeakSuppressToCaretTeardrop(t *testing.T) {
+	t.Run("browse-line-end-long-press-tap-dismiss-then-caret-teardrop", func(t *testing.T) {
+		e, tt := newTouchTester("Short\n\nSecond line", touchTestOpts{phone: true})
+		tt.SetClipboard("CLIP")
+		if e.touch.imeAllowed {
+			t.Fatal("expected initial browse mode with imeAllowed == false")
+		}
+		assertNoIME(t, tt, "initial browse mode")
+
+		b, ok := tt.Find("文档")
+		if !ok {
+			t.Fatal("missing writing surface")
+		}
+		r0 := e.indexedRow(0)
+		blankPt := ui.Point{X: b.X + e.padding + e.bodyWidth() - 12, Y: b.Y + r0.y + 10}
+
+		// Long-press line-end blank space in browse mode opens caretMenu at end of "Short".
+		tt.FingerDown(blankPt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(blankPt)
+		tt.Frame()
+		if e.Anchor != e.Caret || e.Caret <= 0 || !e.touch.caretMenu {
+			t.Fatalf("expected collapsed caretMenu at line end (>0), got sel=%d:%d caretMenu=%v", e.Anchor, e.Caret, e.touch.caretMenu)
+		}
+		if _, ok := tt.Find("粘贴"); !ok {
+			t.Fatal("expected 粘贴 visible after browse-mode line-end long-press")
+		}
+
+		// Tap the exact same blank space to dismiss caretMenu and summon IME.
+		tt.Advance(time.Second)
+		tt.FingerDown(blankPt)
+		tt.FingerUp(blankPt)
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("tapping same blank space should dismiss caretMenu")
+		}
+		assertIMEActive(t, tt, "tapping same blank space after browse-mode caretMenu")
+		if e.touch.suppressNextCaretMenu {
+			t.Fatal("suppressNextCaretMenu leaked after browse-mode line-end tap-dismiss")
+		}
+
+		// Immediately simulate Android native caret teardrop press/release via Command("paste", false).
+		if (editorTextInput{e}).Command("paste", false) {
+			t.Fatal("editorTextInput.Command(paste, false) must return false on phone")
+		}
+		tt.Frame()
+		if !e.touch.caretMenu {
+			t.Fatal("expected native caret teardrop to open caretMenu on the very first call")
+		}
+		if _, ok := tt.Find("粘贴"); !ok {
+			t.Fatal("expected 粘贴 visible on the very first caret teardrop call")
+		}
+		assertIMEActive(t, tt, "caret teardrop keeps IME active")
+		assertNoNativeEditMenu(t, tt, "caret teardrop suppresses native EditMenu")
+	})
+
+	t.Run("browse-offset-zero-long-press-tap-dismiss-no-bounce-then-caret-teardrop", func(t *testing.T) {
+		e, tt := newTouchTester("", touchTestOpts{phone: true})
+		tt.SetClipboard("CLIP")
+		if e.touch.imeAllowed {
+			t.Fatal("expected initial browse mode with imeAllowed == false")
+		}
+		assertNoIME(t, tt, "initial browse mode at offset 0")
+
+		pt := docPointFor(t, e, tt, 0)
+		tt.FingerDown(pt)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerUp(pt)
+		tt.Frame()
+		if e.Anchor != 0 || e.Caret != 0 || !e.touch.caretMenu {
+			t.Fatalf("expected collapsed caretMenu at offset 0, got sel=%d:%d caretMenu=%v", e.Anchor, e.Caret, e.touch.caretMenu)
+		}
+		if _, ok := tt.Find("粘贴"); !ok {
+			t.Fatal("expected 粘贴 visible after browse-mode offset-0 long-press")
+		}
+
+		// Tap offset 0 to dismiss: must NOT bounce back open via mygo's scheduled textTapped, and must auto-clear suppressNextCaretMenu.
+		tt.Advance(time.Second)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+		if e.touch.caretMenu {
+			t.Fatal("tap-dismiss at offset 0 bounced caretMenu back open")
+		}
+		assertIMEActive(t, tt, "tap-dismiss at offset 0 activates IME")
+		if e.touch.suppressNextCaretMenu {
+			t.Fatal("suppressNextCaretMenu leaked after browse-mode offset-0 tap-dismiss")
+		}
+
+		// Subsequent native caret teardrop opens caretMenu on the very first call.
+		if (editorTextInput{e}).Command("paste", false) {
+			t.Fatal("editorTextInput.Command(paste, false) must return false on phone")
+		}
+		tt.Frame()
+		if !e.touch.caretMenu {
+			t.Fatal("expected caret teardrop after offset-0 dismiss to open caretMenu on first call")
+		}
+		if _, ok := tt.Find("粘贴"); !ok {
+			t.Fatal("expected 粘贴 visible on first caret teardrop call after offset-0 dismiss")
+		}
+	})
+}
+
+func TestTouchPhase8CaretTeardropDuringActiveComposition(t *testing.T) {
+	e, tt := newTouchTester("Hello world", touchTestOpts{phone: true})
+	tt.SetClipboard("CLIP")
+	pt := docPointFor(t, e, tt, 5)
+	tt.FingerDown(pt)
+	tt.FingerUp(pt)
+	tt.Frame()
+	assertIMEActive(t, tt, "enter edit mode")
+	e.SetSelection(5, 5)
+	tt.Frame()
+
+	tt.Compose("ni", 2)
+	tt.Frame()
+	if !e.Composing() {
+		t.Fatal("expected e.Composing() == true during pinyin composition")
+	}
+
+	// Simulate Android native caret teardrop while composing.
+	if (editorTextInput{e}).Command("paste", false) {
+		t.Fatal("editorTextInput.Command(paste, false) must return false on phone")
+	}
+	tt.Frame()
+	if e.Composing() {
+		t.Fatal("expected active composition to be committed/unmarked on caret teardrop")
+	}
+	if got := e.Text(); got != "Helloni world" {
+		t.Fatalf("expected committed preedit %q, got %q", "Helloni world", got)
+	}
+	if !e.touch.caretMenu || e.Anchor != e.Caret {
+		t.Fatalf("expected collapsed caretMenu open after committing composition, got caretMenu=%v sel=%d:%d", e.touch.caretMenu, e.Anchor, e.Caret)
+	}
+	assertIMEActive(t, tt, "caret teardrop during composition keeps IME active")
+	assertNoNativeEditMenu(t, tt, "caret teardrop during composition keeps native EditMenu empty")
+	if _, ok := tt.Find("粘贴"); !ok {
+		t.Fatal("expected 粘贴 visible after caret teardrop during active composition")
+	}
+
+	if err := tt.Click("粘贴"); err != nil {
+		t.Fatalf("click 粘贴: %v", err)
+	}
+	tt.Frame()
+	if got := e.Text(); got != "HelloniCLIP world" {
+		t.Fatalf("expected clipboard inserted cleanly after committed preedit, got %q", got)
+	}
+	if e.touch.caretMenu || e.Composing() {
+		t.Fatalf("expected caretMenu and composition cleared after paste, got caretMenu=%v composing=%v", e.touch.caretMenu, e.Composing())
+	}
+}
+
+func TestTouchPhase8SetComposingRegionPreservesCaretMenuAndPaste(t *testing.T) {
+	cases := []struct {
+		name  string
+		caret int
+		want  string
+	}{
+		{name: "end-of-word", caret: 5, want: "HelloCLIP world"},
+		{name: "mid-word", caret: 3, want: "HelCLIPlo world"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, tt := newTouchTester("Hello world", touchTestOpts{phone: true})
+			tt.SetClipboard("CLIP")
+			pt := docPointFor(t, e, tt, tc.caret)
+			tt.FingerDown(pt)
+			tt.FingerUp(pt)
+			tt.Frame()
+			assertIMEActive(t, tt, "enter edit mode")
+			e.SetSelection(tc.caret, tc.caret)
+			tt.Frame()
+
+			if (editorTextInput{e}).Command("paste", false) {
+				t.Fatal("editorTextInput.Command(paste, false) must return false on phone")
+			}
+			tt.Frame()
+			if !e.touch.caretMenu || !e.phoneSelectionBarVisible() {
+				t.Fatalf("expected caretMenu open before setComposingRegion, got caretMenu=%v barVisible=%v", e.touch.caretMenu, e.phoneSelectionBarVisible())
+			}
+
+			// Simulate Android IME setComposingRegion(0, 5) re-marking existing "Hello" without mutating text or moving caret.
+			e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "Hello", ui.TextInputRange{Start: tc.caret, End: tc.caret})
+			tt.Frame()
+			if !e.Composing() {
+				t.Fatal("expected Composing() == true after setComposingRegion")
+			}
+			if e.Anchor != tc.caret || e.Caret != tc.caret {
+				t.Fatalf("setComposingRegion shifted caret: want %d, got %d:%d", tc.caret, e.Anchor, e.Caret)
+			}
+			if !e.touch.caretMenu || !e.phoneSelectionBarVisible() {
+				t.Fatalf("setComposingRegion must preserve caretMenu and phoneSelectionBar: caretMenu=%v barVisible=%v", e.touch.caretMenu, e.phoneSelectionBarVisible())
+			}
+			if _, ok := tt.Find("粘贴"); !ok {
+				t.Fatal("expected 粘贴 still visible after setComposingRegion")
+			}
+
+			// Clicking 粘贴 must insert clipboard at caret without overwriting/deleting "Hello".
+			if err := tt.Click("粘贴"); err != nil {
+				t.Fatalf("click 粘贴: %v", err)
+			}
+			tt.Frame()
+			if got := e.Text(); got != tc.want {
+				t.Fatalf("paste with active setComposingRegion: want %q, got %q", tc.want, got)
+			}
+			wantCaret := tc.caret + len("CLIP")
+			if e.Anchor != wantCaret || e.Caret != wantCaret {
+				t.Fatalf("unexpected caret after paste: want %d, got %d:%d", wantCaret, e.Anchor, e.Caret)
+			}
+			if e.Composing() || e.touch.caretMenu {
+				t.Fatalf("expected composition and caretMenu cleared after paste, got composing=%v caretMenu=%v", e.Composing(), e.touch.caretMenu)
+			}
+		})
+	}
+
+	t.Run("select-all-with-set-composing-region", func(t *testing.T) {
+		e, tt := newTouchTester("Hello world", touchTestOpts{phone: true})
+		tt.SetClipboard("CLIP")
+		pt := docPointFor(t, e, tt, 3)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+		e.SetSelection(3, 3)
+		tt.Frame()
+		(editorTextInput{e}).Command("paste", false)
+		tt.Frame()
+
+		e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "Hello", ui.TextInputRange{Start: 3, End: 3})
+		tt.Frame()
+		if _, ok := tt.Find("全选"); !ok {
+			t.Fatal("expected 全选 visible after setComposingRegion")
+		}
+		if err := tt.Click("全选"); err != nil {
+			t.Fatalf("click 全选: %v", err)
+		}
+		tt.Frame()
+		if e.Composing() || e.touch.caretMenu {
+			t.Fatalf("expected composition and caretMenu cleared after selectAll, got composing=%v caretMenu=%v", e.Composing(), e.touch.caretMenu)
+		}
+		if got := e.Text(); got != "Hello world" {
+			t.Fatalf("selectAll modified text: got %q", got)
+		}
+		if sel := e.Selection().Range; sel.Start != 0 || sel.End != len("Hello world") {
+			t.Fatalf("expected full selection 0:%d, got %+v", len("Hello world"), sel)
+		}
+		if !e.phoneSelectionBarVisible() {
+			t.Fatal("expected phoneSelectionBarVisible() == true after selectAll")
+		}
+		if _, ok := tt.Find("复制"); !ok {
+			t.Fatal("expected 复制 visible in phoneSelectionBar after selectAll")
+		}
+	})
+
+	t.Run("cancel-untouched-mark-preserves-moved-selection", func(t *testing.T) {
+		for _, mode := range []string{"cancel-ime", "set-readonly"} {
+			t.Run(mode, func(t *testing.T) {
+				e, tt := newTouchTester("Hello world", touchTestOpts{phone: true})
+				tt.SetClipboard("CLIP")
+				pt := docPointFor(t, e, tt, 3)
+				tt.FingerDown(pt)
+				tt.FingerUp(pt)
+				tt.Frame()
+				e.SetSelection(3, 3)
+				tt.Frame()
+				(editorTextInput{e}).Command("paste", false)
+				tt.Frame()
+
+				e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "Hello", ui.TextInputRange{Start: 3, End: 3})
+				tt.Frame()
+				if !e.Composing() || !e.markUntouched {
+					t.Fatalf("expected untouched composing mark, got composing=%v untouched=%v", e.Composing(), e.markUntouched)
+				}
+
+				// Move selection elsewhere before canceling composition.
+				e.SetTextSelection(ui.TextInputRange{Start: 8, End: 8})
+				if e.Anchor != 8 || e.Caret != 8 {
+					t.Fatalf("expected selection moved to 8:8, got %d:%d", e.Anchor, e.Caret)
+				}
+
+				if mode == "cancel-ime" {
+					e.SetMarkedText(nil, "", ui.TextInputRange{})
+				} else {
+					e.SetReadOnly(true)
+				}
+				tt.Frame()
+				if e.Composing() || e.markUntouched {
+					t.Fatalf("expected composition cleared, got composing=%v untouched=%v", e.Composing(), e.markUntouched)
+				}
+				if e.Anchor != 8 || e.Caret != 8 {
+					t.Fatalf("canceling untouched mark yanked caret: want 8:8, got %d:%d", e.Anchor, e.Caret)
+				}
+				if got := e.Text(); got != "Hello world" {
+					t.Fatalf("canceling untouched mark altered text: got %q", got)
+				}
+			})
+		}
+	})
+
+	t.Run("cross-leaf-transition-from-untouched-mark-restores-cleanly", func(t *testing.T) {
+		startCrossLeafPreedit := func(t *testing.T) (*Editor, *ui.Tester) {
+			t.Helper()
+			e, tt := newTouchTester("Hello\n\nWorld", touchTestOpts{phone: true})
+			tt.SetClipboard("CLIP")
+			if got := e.slice(6, 11); got != "World" {
+				t.Fatalf("expected leaf 1 at [6:11] to be %q, got %q", "World", got)
+			}
+			pt := docPointFor(t, e, tt, 5)
+			tt.FingerDown(pt)
+			tt.FingerUp(pt)
+			tt.Frame()
+			e.SetSelection(5, 5)
+			tt.Frame()
+			(editorTextInput{e}).Command("paste", false)
+			tt.Frame()
+
+			// Re-mark leaf 0 ("Hello"), then transition directly to a real preedit on leaf 1 ("World" -> "Wxrld").
+			e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "Hello", ui.TextInputRange{Start: 5, End: 5})
+			tt.Frame()
+			if !e.Composing() || !e.markUntouched {
+				t.Fatalf("expected untouched composing mark on leaf 0, got composing=%v untouched=%v", e.Composing(), e.markUntouched)
+			}
+			e.SetMarkedText(&ui.TextInputRange{Start: 6, End: 11}, "Wxrld", ui.TextInputRange{Start: 5, End: 5})
+			tt.Frame()
+			if !e.Composing() || e.markUntouched || e.touch.caretMenu {
+				t.Fatalf("expected real preedit on leaf 1 dismissing caretMenu, got composing=%v untouched=%v caretMenu=%v", e.Composing(), e.markUntouched, e.touch.caretMenu)
+			}
+			if got := e.slice(6, 11); got != "Wxrld" {
+				t.Fatalf("expected live preedit on leaf 1 to be %q, got %q", "Wxrld", got)
+			}
+			committed := e.Committed()
+			if len(committed.Blocks) < 2 || committed.Blocks[0].Text() != "Hello" || committed.Blocks[1].Text() != "World" {
+				t.Fatalf("Committed() must stay %q / %q during leaf-1 preedit, got blocks=%d", "Hello", "World", len(committed.Blocks))
+			}
+			return e, tt
+		}
+
+		// 1. Cancel IME composition restores leaf 1 cleanly to "World".
+		e, tt := startCrossLeafPreedit(t)
+		e.SetMarkedText(nil, "", ui.TextInputRange{})
+		tt.Frame()
+		if e.Composing() {
+			t.Fatal("expected composition canceled")
+		}
+		if e.slice(0, 5) != "Hello" || e.slice(6, 11) != "World" {
+			t.Fatalf("cancelComposition corrupted leaves: leaf0=%q leaf1=%q", e.slice(0, 5), e.slice(6, 11))
+		}
+
+		// 2. Undo during cross-leaf preedit cancels and restores leaf 1 cleanly to "World".
+		e, tt = startCrossLeafPreedit(t)
+		e.Undo()
+		tt.Frame()
+		if e.Composing() {
+			t.Fatal("expected Undo during preedit to cancel composition")
+		}
+		if e.slice(0, 5) != "Hello" || e.slice(6, 11) != "World" {
+			t.Fatalf("Undo during preedit corrupted leaves: leaf0=%q leaf1=%q", e.slice(0, 5), e.slice(6, 11))
+		}
+
+		// 3. Commit cross-leaf preedit then Undo restores leaf 1 cleanly to "World".
+		e, tt = startCrossLeafPreedit(t)
+		e.UnmarkText()
+		tt.Frame()
+		if e.Composing() || e.slice(6, 11) != "Wxrld" {
+			t.Fatalf("expected committed leaf 1 %q, got composing=%v leaf1=%q", "Wxrld", e.Composing(), e.slice(6, 11))
+		}
+		e.Undo()
+		tt.Frame()
+		if e.slice(0, 5) != "Hello" || e.slice(6, 11) != "World" {
+			t.Fatalf("Undo after cross-leaf commit corrupted leaves: leaf0=%q leaf1=%q", e.slice(0, 5), e.slice(6, 11))
+		}
+	})
+
+	t.Run("undo-with-untouched-set-composing-region", func(t *testing.T) {
+		// 1. Unedited doc + untouched setComposingRegion must NOT falsely report Undo enabled.
+		e, tt := newTouchTester("Hello world", touchTestOpts{phone: true})
+		pt := docPointFor(t, e, tt, 5)
+		tt.FingerDown(pt)
+		tt.FingerUp(pt)
+		tt.Frame()
+		e.SetSelection(5, 5)
+		tt.Frame()
+		e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "Hello", ui.TextInputRange{Start: 5, End: 5})
+		tt.Frame()
+		if !e.Composing() || !e.markUntouched {
+			t.Fatalf("expected untouched composing mark, got composing=%v untouched=%v", e.Composing(), e.markUntouched)
+		}
+		if e.Command("undo", false) {
+			t.Fatal("Command(\"undo\", false) must return false on unedited doc with untouched setComposingRegion")
+		}
+
+		// 2. Edited doc + untouched setComposingRegion reports Undo enabled and actually undoes the prior edit via Undo(), Command("undo", true), and Cmd+Z.
+		for _, trigger := range []string{"editor-undo", "command-undo", "cmd-z"} {
+			t.Run(trigger, func(t *testing.T) {
+				e, tt := newTouchTester("Hello world", touchTestOpts{phone: true})
+				tt.SetClipboard("CLIP")
+				pt := docPointFor(t, e, tt, 5)
+				tt.FingerDown(pt)
+				tt.FingerUp(pt)
+				tt.Frame()
+				e.SetSelection(5, 5)
+				e.ReplaceText(nil, "!")
+				tt.Frame()
+				if got := e.Text(); got != "Hello! world" {
+					t.Fatalf("expected edited text %q, got %q", "Hello! world", got)
+				}
+				(editorTextInput{e}).Command("paste", false)
+				tt.Frame()
+				e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 6}, "Hello!", ui.TextInputRange{Start: 6, End: 6})
+				tt.Frame()
+				if !e.Composing() || !e.markUntouched || !e.touch.caretMenu {
+					t.Fatalf("expected untouched composing mark + caretMenu, got composing=%v untouched=%v caretMenu=%v", e.Composing(), e.markUntouched, e.touch.caretMenu)
+				}
+				if !e.Command("undo", false) {
+					t.Fatal("Command(\"undo\", false) must return true on edited doc with untouched setComposingRegion")
+				}
+
+				switch trigger {
+				case "editor-undo":
+					e.Undo()
+				case "command-undo":
+					if !e.Command("undo", true) {
+						t.Fatal("Command(\"undo\", true) returned false")
+					}
+				case "cmd-z":
+					tt.Key(ui.Cmd, ui.KeyZ)
+				}
+				tt.Frame()
+				if e.Composing() || e.markUntouched || e.touch.caretMenu {
+					t.Fatalf("expected undo to clear untouched mark and caretMenu, got composing=%v untouched=%v caretMenu=%v", e.Composing(), e.markUntouched, e.touch.caretMenu)
+				}
+				if got := e.Text(); got != "Hello world" {
+					t.Fatalf("%s swallowed Undo on untouched mark: want %q, got %q", trigger, "Hello world", got)
+				}
+			})
+		}
+	})
+
+	t.Run("real-set-marked-text-edits-dismiss-caret-menu", func(t *testing.T) {
+		openCaretAt := func(t *testing.T, caret int) (*Editor, *ui.Tester) {
+			t.Helper()
+			e, tt := newTouchTester("Hello world", touchTestOpts{phone: true})
+			tt.SetClipboard("CLIP")
+			pt := docPointFor(t, e, tt, caret)
+			tt.FingerDown(pt)
+			tt.FingerUp(pt)
+			tt.Frame()
+			e.SetSelection(caret, caret)
+			tt.Frame()
+			(editorTextInput{e}).Command("paste", false)
+			tt.Frame()
+			if !e.touch.caretMenu {
+				t.Fatal("expected caretMenu open")
+			}
+			return e, tt
+		}
+
+		// 1. Replacing range [0, 5) with different text "Helx" dismisses caretMenu.
+		e, tt := openCaretAt(t, 5)
+		e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "Helx", ui.TextInputRange{Start: 4, End: 4})
+		tt.Frame()
+		if e.touch.caretMenu || e.phoneSelectionBarVisible() {
+			t.Fatalf("mutating SetMarkedText(0:5, \"Helx\") must dismiss caretMenu: menu=%v bar=%v", e.touch.caretMenu, e.phoneSelectionBarVisible())
+		}
+
+		// 2. Re-marking [0, 5) first (preserved), then mutating [0, 5) to "Helx" dismisses caretMenu.
+		e, tt = openCaretAt(t, 5)
+		e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "Hello", ui.TextInputRange{Start: 5, End: 5})
+		tt.Frame()
+		if !e.touch.caretMenu {
+			t.Fatal("expected setComposingRegion to keep caretMenu open before mutation")
+		}
+		e.SetMarkedText(&ui.TextInputRange{Start: 0, End: 5}, "Helx", ui.TextInputRange{Start: 4, End: 4})
+		tt.Frame()
+		if e.touch.caretMenu || e.phoneSelectionBarVisible() {
+			t.Fatalf("real edit after setComposingRegion must dismiss caretMenu: menu=%v bar=%v", e.touch.caretMenu, e.phoneSelectionBarVisible())
+		}
+
+		// 3. Collapsed range insertion ("a") dismisses caretMenu.
+		e, tt = openCaretAt(t, 5)
+		collapsed := ui.TextInputRange{Start: 5, End: 5}
+		e.SetMarkedText(&collapsed, "a", ui.TextInputRange{Start: 1, End: 1})
+		tt.Frame()
+		if e.touch.caretMenu || e.phoneSelectionBarVisible() {
+			t.Fatalf("collapsed SetMarkedText(\"a\") must dismiss caretMenu: menu=%v bar=%v", e.touch.caretMenu, e.phoneSelectionBarVisible())
+		}
+
+		// 4. Nil range preedit ("ni") dismisses caretMenu.
+		e, tt = openCaretAt(t, 5)
+		e.SetMarkedText(nil, "ni", ui.TextInputRange{Start: 2, End: 2})
+		tt.Frame()
+		if e.touch.caretMenu || e.phoneSelectionBarVisible() {
+			t.Fatalf("nil-range SetMarkedText(\"ni\") must dismiss caretMenu: menu=%v bar=%v", e.touch.caretMenu, e.phoneSelectionBarVisible())
 		}
 	})
 }

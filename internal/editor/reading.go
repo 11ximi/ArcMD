@@ -15,7 +15,7 @@ func (e *Editor) SetReadOnly(on bool) {
 		e.cancelComposition()
 		e.touch.imeAllowed = false
 		e.touch.hadCaretMenu = false
-		e.touch.suppressNextCaretMenu = false
+		e.clearCaretMenuSuppress()
 		e.touch.mouseForward = false
 		e.clearCaretMenu()
 		e.touch.clickOffset = 0

@@ -61,8 +61,12 @@ func (e *Editor) Undo() {
 		e.invalidate()
 	}
 	if e.Composing() {
+		untouched := e.markUntouched
 		e.cancelPreedit()
-		return
+		if !untouched {
+			return
+		}
+		e.invalidate()
 	}
 	rev := e.Revision()
 	old := e.LeafAt(e.Caret)

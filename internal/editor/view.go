@@ -1252,7 +1252,7 @@ func (e *Editor) ReplaceText(r *ui.TextInputRange, text string) {
 	e.tableHint = tableSelection{}
 	if text != "" || (r != nil && r.Start != r.End) || (r == nil && (e.Anchor != e.Caret || e.mark != nil)) {
 		e.clearCaretMenu()
-		e.touch.suppressNextCaretMenu = false
+		e.clearCaretMenuSuppress()
 	}
 	defer e.invalidate()
 	if e.ReadOnly {
@@ -1314,19 +1314,33 @@ func (e *Editor) ReplaceText(r *ui.TextInputRange, text string) {
 		e.emitActivity(ActivityType)
 	}
 }
+func (e *Editor) isRemarkOnlySetMarked(r *ui.TextInputRange, text string, selected ui.TextInputRange) bool {
+	if text != "" && e.insideEscape() && e.caretCommit(r) {
+		return false
+	}
+	_, ok := e.Buffer.remarkOnlyTarget(r, text, selected)
+	return ok
+}
+
 func (e *Editor) SetMarkedText(r *ui.TextInputRange, text string, selected ui.TextInputRange) {
 	if e.tableSel.ok || e.passiveTableHint() {
 		return
 	}
 	e.tableHint = tableSelection{}
-	if text != "" || e.mark != nil {
+	remarkOnly := !e.ReadOnly && e.isRemarkOnlySetMarked(r, text, selected)
+	if !remarkOnly && (text != "" || e.mark != nil) {
 		e.clearCaretMenu()
-		e.touch.suppressNextCaretMenu = false
+		e.clearCaretMenuSuppress()
 	}
 	defer e.invalidate()
 	if e.ReadOnly {
 		e.readOnlySpace = false
 		e.refused = e.refused || text != ""
+		return
+	}
+	if remarkOnly {
+		e.readOnlySpace = false
+		e.Buffer.SetMarkedText(r, text, selected)
 		return
 	}
 	e.noteTextInput()
@@ -1539,7 +1553,7 @@ func View(e *Editor, o Options) ui.Element {
 					} else {
 						e.touch.imeAllowed = false
 						e.touch.hadCaretMenu = false
-						e.touch.suppressNextCaretMenu = false
+						e.clearCaretMenuSuppress()
 						e.clearCaretMenu()
 						if e.colors != nil && e.colors.picker == nil {
 							e.colors = nil
@@ -5019,7 +5033,7 @@ func (e *Editor) blur() {
 	e.escapes.inner = 0
 	e.tableHint = tableSelection{}
 	e.touch.hadCaretMenu = false
-	e.touch.suppressNextCaretMenu = false
+	e.clearCaretMenuSuppress()
 	e.touch.mouseForward = false
 	e.clearCaretMenu()
 	e.UnmarkText()
