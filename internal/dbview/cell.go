@@ -75,6 +75,17 @@ func tableCellView(
 	})
 }
 
+// dateText returns the text of a date to show. The times a record was made and
+// changed at are kept in UTC, and are shown in the zone of the user.
+func dateText(prop database.Property, val database.Value, opts Options) string {
+	if prop.Type == database.PropCreatedTime || prop.Type == database.PropEditedTime {
+		if t, _, ok := database.ParseDateString(val.Date.Start, opts.currentNow().Location()); ok {
+			return t.Format("2006-01-02 15:04")
+		}
+	}
+	return database.FormatValue(prop, val)
+}
+
 func cellViewStyled(
 	st *State,
 	rec *database.Record,
@@ -213,12 +224,7 @@ func cellViewStyled(
 				in.Style(s.Grow(1)).Style(s.MinWidth(0)).Style(s.Height(inH)).Style(s.Padding(2, inPadX)).
 					Style(s.TextColor(pal.Text)).Style(s.Background(inBg)).Style(s.Radius(inRad)).Style(s.BorderWidth(1), s.BorderColor(inBorder)).
 					AutoFocus().Label(prop.Name)
-				if st.EditSelectAll {
-					if st.Store == nil || st.Store.Revision() == st.renderedRevision {
-						st.EditSelectAll = false
-					}
-					in.SetTextSelection(0, len([]rune(st.EditText)))
-				} else if st.EditCaretEnd {
+				if !st.selectEditText(in) && st.EditCaretEnd {
 					if st.Store == nil || st.Store.Revision() == st.renderedRevision {
 						st.EditCaretEnd = false
 					}
@@ -313,7 +319,7 @@ func cellViewStyled(
 
 			case database.PropDate, database.PropCreatedTime, database.PropEditedTime:
 				if !val.IsEmpty() {
-					text := database.FormatValue(prop, val)
+					text := dateText(prop, val, opts)
 					if inTable && prop.Type == database.PropDate && val.Kind == database.ValDate &&
 						len(val.Date.Start) >= 10 && len(val.Date.End) >= 10 && val.Date.Start[:4] == val.Date.End[:4] && !val.Date.IncludeTime {
 						text = val.Date.Start[:10] + " → " + val.Date.End[5:10]
