@@ -49,6 +49,7 @@ func (e *Editor) RefreshResources() {
 
 // Focus requests the native keyboard for this editor when its surface is mounted.
 func (e *Editor) Focus() {
+	e.clearCaretMenu()
 	if !e.ReadOnly && (!e.phone || e.Anchor == e.Caret) {
 		e.touch.imeAllowed = true
 	}

@@ -1247,9 +1247,9 @@ func TestPhoneEditorOnePlusPad2Regressions(t *testing.T) {
 	tt.Advance(4 * time.Second)
 	tt.Frame()
 
-	// 2. Clean tap enters edit mode (IME active), then 600ms long-press selects
-	// a word, hides IME, keeps native EditMenu empty (only phoneSelectionBar Copy),
-	// and dragging the end teardrop handle extends selection rather than scrolling.
+	// 2. Clean tap enters edit mode (IME active).
+	// First, long-pressing directly on the active caret keeps the collapsed caret
+	// and opens caretMenu without calling selectWord or summoning IME.
 	tapPt := ui.Point{X: 140, Y: 260}
 	tt.FingerDown(tapPt)
 	tt.FingerUp(tapPt)
@@ -1268,13 +1268,66 @@ func TestPhoneEditorOnePlusPad2Regressions(t *testing.T) {
 		t.Fatalf("expected no native EditMenu on second tap, got %v", items)
 	}
 
+	caretBeforeHold := d.ed.Caret
 	tt.FingerDown(tapPt)
 	tt.Advance(600 * time.Millisecond)
 	tt.FingerUp(tapPt)
 	tt.Advance(100 * time.Millisecond)
 	tt.Frame()
+	if d.ed.Anchor != d.ed.Caret || d.ed.Caret != caretBeforeHold {
+		t.Fatalf("long-pressing existing caret should keep collapsed caret %d, got (%d,%d)", caretBeforeHold, d.ed.Anchor, d.ed.Caret)
+	}
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("existing-caret long-press menu must not activate IME")
+	}
+	if items, _ := tt.EditMenu(); len(items) != 0 {
+		t.Fatalf("expected empty native EditMenu on caretMenu, got %v", items)
+	}
+	if _, ok := tt.Find("全选"); !ok {
+		t.Fatalf("expected Select All in caretMenu on non-empty doc, got %v", tt.Texts())
+	}
+
+	// Re-enter edit mode, then long-press a word >20 DIP away from the active caret
+	// to verify word selection, single phoneSelectionBar, and ArcMD teardrop handle drag.
+	tt.FingerDown(tapPt)
+	tt.FingerUp(tapPt)
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); !active {
+		t.Fatal("expected tap to re-enter edit mode")
+	}
+	surfaceRect, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("missing editor surface")
+	}
+	wordPt := ui.Point{X: tapPt.X + 90, Y: tapPt.Y}
+	foundWord := false
+	caretR, _, hasCaretR := d.ed.BoundsForRange(ui.TextInputRange{Start: d.ed.Caret, End: d.ed.Caret})
+	for off := max(0, d.ed.Caret-80); off < min(d.ed.Len()-4, d.ed.Caret+240); off++ {
+		r0, _, ok0 := d.ed.BoundsForRange(ui.TextInputRange{Start: off, End: off})
+		r1, _, ok1 := d.ed.BoundsForRange(ui.TextInputRange{Start: off + 1, End: off + 1})
+		if !ok0 || !ok1 || r0.H <= 0 || r0.Y != r1.Y || r1.X <= r0.X+3 {
+			continue
+		}
+		if hasCaretR && abs32(r0.X-caretR.X) <= 30 && abs32(r0.Y-caretR.Y) <= 30 {
+			continue
+		}
+		cand := ui.Point{X: surfaceRect.X + (r0.X+r1.X)/2, Y: surfaceRect.Y + r0.Y + r0.H/2}
+		if cand.X >= 30 && cand.X <= 360 && cand.Y >= 80 && cand.Y <= 700 {
+			wordPt = cand
+			foundWord = true
+			break
+		}
+	}
+	if !foundWord {
+		t.Fatalf("failed to locate a glyph >30 DIP away from caret %d (caretR=%+v, surface=%+v)", d.ed.Caret, caretR, surfaceRect)
+	}
+	tt.FingerDown(wordPt)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerUp(wordPt)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
 	if d.ed.Anchor == d.ed.Caret {
-		t.Fatalf("edit-mode long-press did not select a word (Anchor=Caret=%d)", d.ed.Caret)
+		t.Fatalf("edit-mode long-press on word %+v did not select a word (Anchor=Caret=%d)", wordPt, d.ed.Caret)
 	}
 	if active, _ := tt.TextInputActive(); active {
 		t.Fatal("edit-mode long-press selection must deactivate IME so ArcMD handles own selection")
@@ -1287,10 +1340,6 @@ func TestPhoneEditorOnePlusPad2Regressions(t *testing.T) {
 	}
 
 	// Drag the end teardrop handle to extend selection rather than scrolling.
-	surfaceRect, ok := tt.Find("文档")
-	if !ok {
-		t.Fatal("missing editor surface")
-	}
 	sel := d.ed.Selection().Range
 	endR, _, ok := d.ed.BoundsForRange(ui.TextInputRange{Start: sel.End, End: sel.End})
 	if !ok {
@@ -1441,5 +1490,100 @@ func TestPhoneEditorPR538HandleVsEdgeBackAndEmptyDocPaste(t *testing.T) {
 	phoneTap(t, tt, "粘贴")
 	if got := a.doc.text(); !strings.Contains(got, clipText) {
 		t.Fatalf("expected clipboard text %q pasted into new doc, got %q", clipText, got)
+	}
+}
+
+func TestPhoneEditorPhase7CaretMenuAndStopFling(t *testing.T) {
+	a, tt := phoneTest(t, 390, 820)
+	var b strings.Builder
+	b.WriteString("短行\n\n")
+	for i := 1; i <= 26; i++ {
+		b.WriteString("这是用于验证只读模式惯性停止与行尾空白长按菜单的段落内容，确保交互行为自然可靠。\n\n")
+	}
+	if err := vault.Write(root(a), "第七阶段.md", b.String()); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+
+	const clipText = "剪贴板文本"
+	tt.SetClipboard(clipText)
+
+	phoneTap(t, tt, "第七阶段")
+	d := a.doc
+	if d == nil || d.ed == nil {
+		t.Fatal("expected opened document editor")
+	}
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("opening existing doc must not activate IME")
+	}
+
+	// 1. Unfocused line-end blank space long-press focuses and opens caretMenu
+	// with Paste without selecting the short line or summoning IME.
+	surfaceRect, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("missing editor surface")
+	}
+	firstChar, _, ok := d.ed.BoundsForRange(ui.TextInputRange{Start: 0, End: 1})
+	if !ok {
+		t.Fatal("missing first character bounds")
+	}
+	blankPt := ui.Point{X: surfaceRect.X + 300, Y: surfaceRect.Y + firstChar.Y + firstChar.H/2}
+	tt.FingerDown(blankPt)
+	tt.Advance(650 * time.Millisecond)
+	tt.FingerUp(blankPt)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if d.ed.Anchor != d.ed.Caret {
+		t.Fatalf("line-end blank long-press should not select word: Anchor=%d Caret=%d", d.ed.Anchor, d.ed.Caret)
+	}
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("unfocused blank long-press caretMenu must not activate IME")
+	}
+	if items, _ := tt.EditMenu(); len(items) != 0 {
+		t.Fatalf("expected empty native EditMenu on blank long-press, got %v", items)
+	}
+	if _, ok := tt.Find("粘贴"); !ok {
+		t.Fatalf("expected Paste in caretMenu after unfocused line-end blank long-press, got texts=%v", tt.Texts())
+	}
+
+	// 2. Tapping a bottom editBar button (calls ed.Focus()) dismisses caretMenu.
+	phoneTap(t, tt, "加粗")
+	if _, ok := tt.Find("粘贴"); ok {
+		t.Fatalf("expected editBar bold tap (ed.Focus) to dismiss caretMenu, got texts=%v", tt.Texts())
+	}
+
+	// 3. ReadOnly mode fling -> tap-to-stop-fling stops fling without selecting or summoning IME.
+	phoneTap(t, tt, "锁定文档（只读）")
+	if !d.ed.ReadOnly {
+		t.Fatal("expected document to be locked ReadOnly")
+	}
+	tt.FingerDown(ui.Point{X: 200, Y: 620})
+	for i := 1; i <= 8; i++ {
+		f := float32(i) / 8
+		tt.FingerMove(ui.Point{X: 200, Y: 620 - 400*f})
+		tt.Advance(12 * time.Millisecond)
+	}
+	tt.FingerUp(ui.Point{X: 200, Y: 220})
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	yDuringFling := d.ed.Scroll.Y()
+	if yDuringFling <= 0 {
+		t.Fatalf("expected ReadOnly swipe to scroll and fling, got Y=%v", yDuringFling)
+	}
+	stopPt := ui.Point{X: 180, Y: 260}
+	tt.FingerDown(stopPt)
+	tt.FingerUp(stopPt)
+	tt.Frame()
+	yStopped := d.ed.Scroll.Y()
+	if d.ed.Anchor != d.ed.Caret {
+		t.Fatalf("ReadOnly tap-to-stop-fling selected text: Anchor=%d Caret=%d", d.ed.Anchor, d.ed.Caret)
+	}
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("ReadOnly tap-to-stop-fling must not activate IME")
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if d.ed.Scroll.Y() != yStopped {
+		t.Fatalf("expected ReadOnly fling to remain stopped after tap: stopped=%v after=%v", yStopped, d.ed.Scroll.Y())
 	}
 }

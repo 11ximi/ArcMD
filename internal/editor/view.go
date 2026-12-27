@@ -1250,7 +1250,7 @@ func (e *Editor) ReplaceText(r *ui.TextInputRange, text string) {
 		return
 	}
 	e.tableHint = tableSelection{}
-	e.touch.caretMenu = false
+	e.clearCaretMenu()
 	defer e.invalidate()
 	if e.ReadOnly {
 		if e.readOnlySpace && text == " " && r == nil {
@@ -1316,7 +1316,7 @@ func (e *Editor) SetMarkedText(r *ui.TextInputRange, text string, selected ui.Te
 		return
 	}
 	e.tableHint = tableSelection{}
-	e.touch.caretMenu = false
+	e.clearCaretMenu()
 	defer e.invalidate()
 	if e.ReadOnly {
 		e.readOnlySpace = false
@@ -1532,7 +1532,7 @@ func View(e *Editor, o Options) ui.Element {
 						e.lastInput = c.Now()
 					} else {
 						e.touch.imeAllowed = false
-						e.touch.caretMenu = false
+						e.clearCaretMenu()
 						if e.colors != nil && e.colors.picker == nil {
 							e.colors = nil
 						}
@@ -1556,7 +1556,7 @@ func View(e *Editor, o Options) ui.Element {
 						} else if e.bookBrowsing != "" {
 							e.bookFocusPending = true
 						} else {
-							if !e.ReadOnly && (!e.phone || e.Anchor == e.Caret) {
+							if !e.ReadOnly && (!e.phone || (e.Anchor == e.Caret && !e.touch.caretMenu)) {
 								e.touch.imeAllowed = true
 							}
 							surface.Focus(ui.FocusOptions{PreventScroll: true})
@@ -1751,6 +1751,9 @@ func View(e *Editor, o Options) ui.Element {
 						case canvasinput.PointerMove:
 							e.selectionDrag.manual = false
 						}
+					}
+					if ev.Kind == canvasinput.Scroll && (ev.DX != 0 || ev.DY != 0) && e.clearCaretMenu() {
+						e.invalidate()
 					}
 					handled := e.input(ev, services.Clipboard().Text, services.WriteClipboard, o.OpenLink)
 					if !handled && ev.Kind == canvasinput.Scroll && e.scrollVirtualPage(ev) {
@@ -2298,14 +2301,15 @@ func View(e *Editor, o Options) ui.Element {
 		e.databasePickerControl(surface, o)
 	})
 	type phoneSelBarState struct {
-		visible   bool
-		readOnly  bool
-		caretMenu bool
-		start     int
-		end       int
-		rev       uint64
-		bounds    ui.Rect
-		window    ui.Size
+		visible       bool
+		readOnly      bool
+		caretMenu     bool
+		caretCanPaste bool
+		start         int
+		end           int
+		rev           uint64
+		bounds        ui.Rect
+		window        ui.Size
 	}
 	ui.DynamicOn(func() phoneSelBarState {
 		rev := layoutUpdate.Get()
@@ -2314,14 +2318,15 @@ func View(e *Editor, o Options) ui.Element {
 		}
 		sel := e.Selection().Range
 		return phoneSelBarState{
-			visible:   true,
-			readOnly:  e.ReadOnly,
-			caretMenu: e.touch.caretMenu,
-			start:     sel.Start,
-			end:       sel.End,
-			rev:       rev,
-			bounds:    e.surfaceBounds(surface),
-			window:    c.Size().Get(),
+			visible:       true,
+			readOnly:      e.ReadOnly,
+			caretMenu:     e.touch.caretMenu,
+			caretCanPaste: e.touch.caretCanPaste,
+			start:         sel.Start,
+			end:           sel.End,
+			rev:           rev,
+			bounds:        e.surfaceBounds(surface),
+			window:        c.Size().Get(),
 		}
 	}, func(st phoneSelBarState) {
 		if st.visible {
@@ -4061,7 +4066,7 @@ func (e *Editor) paint(p *ui.Painter, bounds ui.Rect, t *ui.Theme, caret bool) {
 	inlineCaretDoc, hasInlineCaret := e.paintInlineMathPopover(p, bounds, t)
 	caretMoving := false
 	caretBlock := e.Engine.LeafAt(e.Caret).Block
-	if !e.ReadOnly && e.focused && (!e.phone || e.touch.imeAllowed) && !e.blocks.marqueeArm && len(e.blocks.ids) == 0 && !e.tableSel.ok && !e.tableCellSel.ok && !e.tableHint.ok && selection.Start == selection.End && (caretBlock.Kind != "image" || e.captionVisible(caretBlock)) && !isAtomicVisualBlock(caretBlock) && !e.isCodeFolded(caretBlock) && e.sourcePreview.id != caretBlock.ID {
+	if !e.ReadOnly && e.focused && (!e.phone || e.touch.imeAllowed || e.touch.caretMenu) && !e.blocks.marqueeArm && len(e.blocks.ids) == 0 && !e.tableSel.ok && !e.tableCellSel.ok && !e.tableHint.ok && selection.Start == selection.End && (caretBlock.Kind != "image" || e.captionVisible(caretBlock)) && !isAtomicVisualBlock(caretBlock) && !e.isCodeFolded(caretBlock) && e.sourcePreview.id != caretBlock.ID {
 		var targetDoc ui.Rect
 		hasTarget := false
 		if hasInlineCaret {
@@ -5005,7 +5010,7 @@ func (e *Editor) inInlineMathPopover(x, y float32) bool {
 func (e *Editor) blur() {
 	e.escapes.inner = 0
 	e.tableHint = tableSelection{}
-	e.touch.caretMenu = false
+	e.clearCaretMenu()
 	e.UnmarkText()
 	if p, ok := e.pendingImagePair(); ok {
 		e.compileTypedImage(p.end + 1)
