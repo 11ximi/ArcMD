@@ -610,6 +610,10 @@ func (e *Editor) UnmarkText() {
 		return
 	}
 	defer e.invalidate()
+	if e.markUntouched {
+		e.Buffer.UnmarkText()
+		return
+	}
 	trackPairs := e.pairRevision == e.Revision()
 	if !e.ReadOnly && !e.noAutoPair && e.markAtCaret {
 		m := *e.mark
