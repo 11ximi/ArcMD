@@ -1738,10 +1738,24 @@ func spaceModalTheme(base *ui.Theme, l spaceLook) *ui.Theme {
 // the Space's own gradient stops gently frosted (never pure white or pure black),
 // diagonal specular glass sheen, and Arc's fine grain texture.
 func paintSpaceModal(p *ui.Painter, r ui.Rect, radius float32, t *ui.Theme, l spaceLook) {
-	n := len(l.stops)
-	if n == 0 {
+	stops := spaceModalStops(t, l)
+	if len(stops) == 0 {
 		p.Fill(r, t.Background.Alpha(0.88), radius)
 		return
+	}
+	p.FillGradient(r, ui.LinearGradient{Angle: 168, Stops: stops}, radius)
+	p.FillGradient(r, pluginGlassSheen(t), radius)
+	paintGrain(p, r, radius, spaceModalGrain(l), l.darkness)
+}
+
+func spaceModalGrain(l spaceLook) float64 { return max(l.Noise, 0.18) }
+
+// spaceModalStops are the colors down the panel of a dialog, none where the
+// space has no color.
+func spaceModalStops(t *ui.Theme, l spaceLook) []ui.GradientStop {
+	n := len(l.stops)
+	if n == 0 {
+		return nil
 	}
 	stops := make([]ui.GradientStop, max(n, 2))
 	if n == 1 {
@@ -1774,9 +1788,7 @@ func paintSpaceModal(p *ui.Painter, r ui.Rect, radius float32, t *ui.Theme, l sp
 			stops[i] = ui.GradientStop{Color: col, At: float32(i) / float32(n-1)}
 		}
 	}
-	p.FillGradient(r, ui.LinearGradient{Angle: 168, Stops: stops}, radius)
-	p.FillGradient(r, pluginGlassSheen(t), radius)
-	paintGrain(p, r, radius, max(l.Noise, 0.18), l.darkness)
+	return stops
 }
 
 // moreMenuLook holds the color tokens for the top-right "More" quick-control
@@ -3147,8 +3159,11 @@ type gitPalette struct {
 	rail, current, left  style.Color
 	tint, link           style.Color
 	people               [6]style.Color
+	homes                [3]style.Color // of the spaces in a small picture
 	shadow, flyingShadow style.Color
 }
+
+var gitHomes = [3]style.Color{style.Hex("#7FB8CF"), style.Hex("#D9BE9A"), style.Hex("#A9C9A4")}
 
 func gitColors(dark bool) gitPalette {
 	if dark {
@@ -3173,6 +3188,7 @@ func gitColors(dark bool) gitPalette {
 				style.Hex("#336DF4"), style.Hex("#8A5CF5"), style.Hex("#E0487A"),
 				style.Hex("#0EA5A0"), style.Hex("#E07A1F"), style.Hex("#3FA34D"),
 			},
+			homes:  gitHomes,
 			shadow: black.Alpha(0.07), flyingShadow: black.Alpha(0.28),
 		}
 	}
@@ -3197,6 +3213,41 @@ func gitColors(dark bool) gitPalette {
 			style.Hex("#336DF4"), style.Hex("#8A5CF5"), style.Hex("#E0487A"),
 			style.Hex("#0D9488"), style.Hex("#D9730D"), style.Hex("#2F9E44"),
 		},
+		homes:  gitHomes,
 		shadow: black.Alpha(0.07), flyingShadow: black.Alpha(0.28),
 	}
+}
+
+// gitDialogColors are for a dialog with the color of the space l: small text
+// has a contrast of 4.5:1 there too.
+func gitDialogColors(t *ui.Theme, l spaceLook) gitPalette {
+	pal := gitColors(t.Dark)
+	// The dimmed window shows through, and the sheen and the grain lie on top.
+	noise := float32(spaceModalGrain(l))
+	behind, ink, specks := style.Hex("#B4B4B4"), black, black.Alpha(noise*0.045)
+	if t.Dark {
+		behind, ink, specks = style.Hex("#303030"), white, white.Alpha(noise*0.05)
+	}
+	panels := []style.Color{t.Background}
+	for _, stop := range spaceModalStops(t, l) {
+		for _, shine := range pluginGlassSheen(t).Stops {
+			panel := specks.Over(shine.Color.Over(stop.Color.Over(behind)))
+			panels = append(panels, panel, pal.track.Over(panel))
+		}
+	}
+	for _, c := range []*style.Color{&pal.dim, &pal.link, &pal.err, &pal.ok, &pal.warn} {
+		reads := func() bool {
+			for _, panel := range panels {
+				a, b := relLuminance(*c), relLuminance(panel)
+				if (max(a, b)+0.05)/(min(a, b)+0.05) < 4.7 {
+					return false
+				}
+			}
+			return true
+		}
+		for i := 0; i < 20 && !reads(); i++ {
+			*c = c.Mix(ink, 0.07)
+		}
+	}
+	return pal
 }

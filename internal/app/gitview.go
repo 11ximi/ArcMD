@@ -12,6 +12,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/merge"
 	"github.com/Ciao1019/ArcMD/internal/spacegit"
+	"github.com/Ciao1019/ArcMD/internal/textlayout"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -21,7 +22,8 @@ type gitView struct {
 	*sideView
 	p *gitPanelState
 
-	free     *ui.Memo[bool]        // an operation can begin
+	free     *ui.Memo[bool] // an operation can begin
+	fits     *ui.Memo[gitTitleFits]
 	expanded *ui.Memo[string]      // the version that shows its files
 	boxes    map[string]ui.Element // the rows with what they show below them
 }
@@ -77,16 +79,14 @@ func (v *gitView) slim() bool {
 
 func (v *gitView) titleRow() {
 	a := v.a
-	v.title("git-title", iconGitBranch, a.withKey(i18n.T("收起面板"), "git"), a.closeGitPanel, func(room func() float32) {
-		named := float32(270)
-		if i18n.Language() == "en" {
-			named = 320
-		}
-		ui.Show(func() bool { return room() >= named }, func() {
+	v.title("git-title", a.withKey(i18n.T("收起面板"), "git"), a.closeGitPanel, func(room func() float32) {
+		v.fits = ui.NewMemo(func() gitTitleFits { return v.titleFits(room()) })
+		v.titleIcon(iconGitBranch, func() bool { return !v.fits.Get().noIcon })
+		ui.Show(func() bool { return !v.fits.Get().noName }, func() {
 			ui.Text(i18n.T("版本控制")).Style(s.FontWeight(600), s.NoWrap(true), s.NoShrink(true)).IgnoreInput(true)
 		})
-		ui.Show(v.repo, v.branchButton)
-		ui.Show(func() bool { return v.f.titleBelow() && v.repo() && !v.f.narrow() }, func() { v.heading(true) }, func() { ui.Spacer() })
+		ui.Show(v.repo, func() { v.branchButton(); v.owner() })
+		ui.Show(v.headingInTitle, func() { v.heading(true) }, func() { ui.Spacer() })
 		ui.Show(v.repo, func() {
 			a.iconMenuButton("git-more", iconEllipsis, i18n.T("版本控制的更多操作"), i18n.T("更多"), false, v.moreMenu,
 				ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End, Offset: 6}}).Style(s.NoShrink(true), s.Margin(0, 1))
@@ -94,13 +94,132 @@ func (v *gitView) titleRow() {
 	})
 }
 
+func (v *gitView) headingInTitle() bool { return v.f.titleBelow() && v.repo() && !v.f.narrow() }
+
+// gitTitleFits is what the title row has no room for.
+type gitTitleFits struct {
+	shortCount, noCount bool // the heading's, below the document
+	noName, noIcon      bool // of the panel
+	shortOwner, noOwner bool
+}
+
+// titleFits leaves out one thing after the other until the rest fits in room.
+// Whose repository it is says more than what the panel is.
+func (v *gitView) titleFits(room float32) gitTitleFits {
+	a, p := v.a, v.p
+	a.watchModel()
+	repo, below, heading := v.repo(), v.f.titleBelow(), v.headingInTitle()
+	branch := float32(0)
+	if name := p.snap.Branch; repo {
+		if p.snap.Detached {
+			name = i18n.T("不在分支上")
+		}
+		branch = 32 + min(180, textWidth(name, 12.5, 400))
+	}
+	gap := float32(3) // as title has it
+	if below {
+		room = v.f.width()
+	}
+	if below || room >= 300 {
+		gap = 7
+	}
+	need := func(f gitTitleFits) float32 {
+		w := float32(7) - gap
+		add := func(part float32) { w += part + gap }
+		if !f.noIcon {
+			add(15)
+		}
+		if !f.noName {
+			add(textWidth(i18n.T("版本控制"), 14, 600))
+		}
+		if repo {
+			add(3 + branch)
+			name := a.gitNameOf(a.gitRoot())
+			if f.shortOwner {
+				name = i18n.T("全部")
+			}
+			if !f.noOwner {
+				add(gitOwnerWidth(name))
+			}
+		}
+		add(0)
+		if heading {
+			count := float32(0)
+			if !f.noCount {
+				count = 8 + textWidth(a.gitCountText(f.shortCount).text, 13, 400)
+			}
+			w += 20 + gitTabsWidth(true) + count
+		}
+		buttons := 2 + b2f(repo)
+		return w + buttons*(32+gap)
+	}
+	if !repo {
+		for _, f := range []gitTitleFits{{}, {noIcon: true}} {
+			if need(f) <= room {
+				return f
+			}
+		}
+		return gitTitleFits{noName: true}
+	}
+	var f gitTitleFits
+	for _, leave := range []func(){
+		func() { f.shortCount = heading }, func() { f.noCount = heading }, func() { f.noName = true }, func() { f.noIcon = true },
+		func() { f.shortOwner = a.gitShares(a.gitRoot()) },
+	} {
+		if need(f) <= room {
+			return f
+		}
+		leave()
+	}
+	// A part of a name still tells whose it is, and so it does of a branch.
+	spare := max(0, branch-gitBranchMin)
+	if !f.shortOwner {
+		spare += max(0, gitOwnerWidth(a.gitNameOf(a.gitRoot()))-gitOwnerMin)
+	}
+	f.noOwner = need(f)-room > spare
+	return f
+}
+
+// textWidth is the width of a line of text.
+func textWidth(text string, size float32, weight s.Weight) float32 {
+	w, _ := textlayout.ShapeText(text, s.Of(s.FontSize(size), s.FontWeight(weight)), 0).Size()
+	return float32(math.Ceil(float64(w)))
+}
+
+// gitTabsWidth is the width of the names of the two timelines.
+func gitTabsWidth(inTitle bool) float32 {
+	pad := float32(12)
+	if inTitle {
+		pad = 16
+	}
+	return 2*pad + textWidth(i18n.T("检查点"), 13, 600) + textWidth(i18n.T("动态"), 13, 600)
+}
+
+// gitBranchMin is the width that a long name of a branch keeps in the title.
+const gitBranchMin = float32(80)
+
 func (v *gitView) branchButton() {
 	a, p := v.a, v.p
 	open := ui.NewSignal(false)
 	t := ui.Untrack(v.c.Theme)
+	whole := func() string { // where there is no room for either
+		a.watchModel()
+		if !v.fits.Get().noOwner || p.snap.Detached {
+			return ""
+		}
+		return p.snap.Branch + " · " + a.gitNameOf(a.gitRoot())
+	}
 	b := a.menuButton(v.branchMenu, ui.PopoverMenuButtonOptions{Open: open, Placement: ui.Placement{Align: s.Start, Offset: 6}})
 	b.Key("git-branch").Style(
-		s.Height(24), s.Padding(0, 7, 0, 9), s.MarginStart(3), s.Radius(7), s.Gap(4), s.Align(s.Center), s.FontSize(12.5), s.MinWidth(0), s.Shrink(1),
+		s.Height(24), s.Padding(0, 7, 0, 9), s.MarginStart(3), s.Radius(7), s.Gap(4), s.Align(s.Center), s.FontSize(12.5), s.MinWidth(func() float32 {
+			a.watchModel()
+			if p.snap.Detached || len(p.snap.Branch) > 5 {
+				return 45
+			}
+			return 32 + textWidth(p.snap.Branch, 12.5, 400)
+		}),
+		// Whose the repository is gets shorter before a short name does.
+		s.Shrink(func() float32 { a.watchModel(); return 1 + 99*b2f(p.snap.Detached || len(p.snap.Branch) > 12) }),
 		s.Background(hoverFill(t)), s.Hover(s.Background(glass(t))), s.When(open.Get, s.Background(glass(t))), s.Cursor(s.CursorPointer),
 	).Label(func() string {
 		a.watchModel()
@@ -108,7 +227,7 @@ func (v *gitView) branchButton() {
 			return i18n.T("现在不在任何分支上")
 		}
 		return fmt.Sprintf(i18n.T("当前分支：%s"), p.snap.Branch)
-	})
+	}).Tooltip(whole)
 	b.Children(func() {
 		v.swaps(func() string {
 			a.watchModel()
@@ -116,7 +235,7 @@ func (v *gitView) branchButton() {
 				return i18n.T("不在分支上")
 			}
 			return p.snap.Branch
-		}, 0, 140, 4, s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MaxWidth(180))
+		}, whole, 0, 140, 4, s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.MaxWidth(180))
 		ui.Icon(iconChevronDown).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	p.branchBtn = b
@@ -168,12 +287,7 @@ func (v *gitView) moreMenu(m *editor.PopupMenu) {
 	m.Separator()
 	menuItem(m, iconPlus, i18n.T("新建分支…")).Disabled(busy || merging || !p.snap.HasHead).OnClick(a.openBranchCard)
 	menuItem(m, iconSettings, i18n.T("远端设置…")).OnClick(a.openGitRemoteModal)
-	if len(a.gitOutsideSpaces()) > 0 {
-		menuItem(m, iconFolder, i18n.T("将外部路径空间迁入主目录")).Disabled(busy || merging).OnClick(a.moveOutsideSpacesIntoGitRoot)
-	}
-	if len(a.gitLegacySpaces()) > 0 {
-		menuItem(m, iconGitBranch, i18n.T("归档旧版单空间 .git")).Disabled(busy || merging).OnClick(a.gitArchiveLegacyAction)
-	}
+	v.wayMenu(m)
 	m.Separator()
 	menuItem(m, iconRefresh, i18n.T("重新读取")).Disabled(busy).OnClick(a.gitReload)
 }
@@ -203,7 +317,14 @@ func (v *gitView) heading(inTitle bool) {
 			second.OnShortcut(0, ui.KeyLeft, func() { v.a.gitTab(false); first.Focus(gitByKey) })
 		})
 		ui.Box().Style(s.Grow(1)).IgnoreInput(true)
-		v.count(dim)
+		if inTitle {
+			ui.Show(func() bool { return !v.fits.Get().noCount }, func() { v.count(dim, func() bool { return v.fits.Get().shortCount }) })
+			return
+		}
+		v.count(dim, func() bool {
+			w := row.Size().Get().Width
+			return w > 0 && w < 33+20+gitTabsWidth(false)+8+textWidth(v.a.gitCountText(false).text, 13, 400)
+		})
 	})
 }
 
@@ -288,10 +409,7 @@ func (a *App) gitCountText(short bool) gitCountText {
 	return gitCountText{gitPlural("%d 个版本 · %d 个分支", n, max(1, p.timeline.BranchCount)), false}
 }
 
-func (v *gitView) count(dim s.Color) {
-	short := func() bool {
-		return i18n.Language() == "en" && !v.f.titleBelow() && v.a.sideWidth(v.c.Size().Get()) < 380
-	}
+func (v *gitView) count(dim s.Color, short func() bool) {
 	first := true
 	ui.DynamicOn(func() gitCountText { v.a.watchModel(); return v.a.gitCountText(short()) }, func(t gitCountText) {
 		el := ui.Text(t.text).Key("git-count").Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(dim), s.FontFeatures("tnum")).IgnoreInput(true)
@@ -313,7 +431,8 @@ func (v *gitView) branchCard() {
 	box := ui.Themed(func() *ui.Theme { a.watchModel(); return a.sideTheme() }).Key("side-branch").
 		Style(s.Direction(s.Vertical), s.Background(s.Transparent), s.Radius(12))
 	v.l.parts[sideBranch] = box
-	box.Children(func() {
+	box.Style(s.Gap(sideMargin)).Children(func() {
+		v.outsideNote()
 		ui.Show(func() bool { return open() || shown.Get() > 0 }, func() {
 			card := ui.Column().Key("git-new-branch").Style(
 				s.Radius(12), s.Background(v.pal.card), s.TextColor(v.pal.ink), s.FontSize(13),
@@ -365,7 +484,6 @@ func (v *gitView) bare(in ui.Element) ui.Element {
 func (v *gitView) timeline() {
 	v.card(sideTimeline, 1, "git-timeline", func() bool { return v.repo() && !v.f.narrow() }, func() {
 		ui.Show(func() bool { return !v.f.titleBelow() }, func() { v.heading(false) })
-		v.spacesNotice()
 		// A repository made anew has new lists.
 		ui.DynamicOn(func() *gitList {
 			v.a.watchModel()
@@ -374,34 +492,6 @@ func (v *gitView) timeline() {
 			}
 			return v.p.commits
 		}, v.list)
-	})
-}
-
-func (v *gitView) spacesNotice() {
-	a, pal := v.a, v.pal
-	ui.Show(func() bool { a.watchModel(); return len(a.gitLegacySpaces()) > 0 || len(a.gitOutsideSpaces()) > 0 }, func() {
-		ui.Column().Key("git-spaces-notice").Style(s.Padding(4, 12, 6, 12), s.Gap(6)).Children(func() {
-			ui.Show(func() bool { a.watchModel(); return len(a.gitLegacySpaces()) > 0 }, func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(7, 10), s.Radius(8), s.Background(pal.note)).Children(func() {
-					ui.Text(i18n.T("有空间含旧版独立 .git，暂未纳入全局版本控制")).
-						Style(s.FontSize(12), s.TextColor(pal.dim), s.Grow(1), s.MinWidth(0), s.Pretty(true))
-					a.button("git-archive-legacy", i18n.T("归档并纳入"), sbtnSecondary, false).OnClick(a.gitArchiveLegacyAction)
-				})
-			})
-			ui.Show(func() bool { a.watchModel(); return len(a.gitOutsideSpaces()) > 0 }, func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(7, 10), s.Radius(8), s.Background(pal.note)).Children(func() {
-					ui.Text(func() string {
-						a.watchModel()
-						outside := a.gitOutsideSpaces()
-						if len(outside) == 1 {
-							return fmt.Sprintf(i18n.T("空间「%s」不在主目录内，未纳入 Git"), outside[0].Name)
-						}
-						return gitPlural("有 %d 个空间不在主目录内，未纳入 Git", len(outside))
-					}).Style(s.FontSize(12), s.TextColor(pal.dim), s.Grow(1), s.MinWidth(0), s.Pretty(true))
-					a.button("git-move-in", i18n.T("迁入主目录"), sbtnSecondary, false).OnClick(a.moveOutsideSpacesIntoGitRoot)
-				})
-			})
-		})
 	})
 }
 
@@ -506,7 +596,7 @@ func (v *gitView) row(list *gitList, key string, indent func() float32) {
 	})
 }
 
-// gitByKey shows the focus an arrow key moved, also after a click.
+// gitByKey shows the focus a key moved, also after a click.
 var gitByKey = ui.FocusOptions{FocusVisible: true}
 
 // steps has the arrow keys go through the rows.
@@ -686,7 +776,7 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 							return x.tag
 						}
 						return " "
-					}, 0, 110, 0, s.SingleLine(true), s.MaxWidth(102))
+					}, nil, 0, 110, 0, s.SingleLine(true), s.MaxWidth(102))
 				})
 			})
 			ui.Show(func() bool { return r().kind == gitMergeRow }, func() {
@@ -742,6 +832,15 @@ func (v *gitView) commitRow(list *gitList, key string, r func() *gitRow, indent 
 	})
 }
 
+// rowWidth is the width of the timeline.
+func (v *gitView) rowWidth() float32 {
+	if v.below() {
+		first, _ := sideColumns(v.f.width())
+		return first
+	}
+	return v.f.geometry().w
+}
+
 // meta is what a version tells at its right: whether the remote has it, how
 // many files it has, and when it was made.
 func (v *gitView) meta(r func() *gitRow, hides *ui.Memo[bool], dimmed func() float32) {
@@ -774,8 +873,12 @@ func (v *gitView) meta(r func() *gitRow, hides *ui.Memo[bool], dimmed func() flo
 				}))
 		})
 		// The arrows stay in line where nothing is counted. Where a branch
-		// goes on there is no arrow, and its name needs the room.
-		starts := func() bool { return r().kind == gitStartRow }
+		// goes on there is no arrow, and its name needs the room, as the title
+		// does beside the name of a branch in a narrow panel.
+		starts := func() bool {
+			x := r()
+			return x.kind == gitStartRow || x.kind == gitMergeRow && v.below() && v.sideView.slim() || x.tag != "" && v.rowWidth() < 400
+		}
 		ui.Show(starts, func() {}, func() {
 			ui.Row().Style(s.MinWidth(34), s.PaddingEnd(8), s.Gap(5), s.Align(s.Center)).Children(func() {
 				ui.Show(func() bool { return r().count > 0 }, func() {
@@ -1276,7 +1379,16 @@ func (v *gitView) message(line, tall func() bool) {
 		}),
 	)
 	box.Children(func() {
-		in := a.textInput(&p.commitMsg).Placeholder(i18n.T("这次改了什么？可以不填")).OnSubmit(a.gitSubmitCommit)
+		room := ui.NewSignal(float32(0))
+		in := a.textInput(&p.commitMsg).Placeholder(func() string {
+			long := i18n.T("这次改了什么？可以不填")
+			if w := room.Get(); w > 0 && w < 28+textWidth(long, 13, 400) {
+				return i18n.T("这次改了什么？")
+			}
+			return long
+		}).OnSubmit(a.gitSubmitCommit)
+		size := in.Size()
+		ui.Effect(func() { room.Set(size.Get().Width) })
 		v.bare(in.Element).Key("git-message").Label(i18n.T("提交说明")).Style(
 			s.PaddingTop(pick(10, 10, 8)), s.PaddingRight(pick(12, 12, 6)), s.PaddingBottom(pick(8, 8, 8)), s.PaddingLeft(pick(12, 12, 11)),
 			s.Grow(func() float32 { return b2f(line()) }), s.MinWidth(0), s.Basis(func() s.Length {
@@ -1729,7 +1841,11 @@ func (v *gitView) blankCard() {
 			}
 			return gitBlankStart
 		}, func(kind int) {
-			if kind == gitBlankNot {
+			switch kind {
+			case gitBlankStart:
+				v.startCard()
+				return
+			case gitBlankNot:
 				return
 			}
 			ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), v.f.settles(),
@@ -1743,50 +1859,13 @@ func (v *gitView) blankCard() {
 				switch kind {
 				case gitBlankOutside:
 					says(iconGitBranch, i18n.T("这个空间不能开启 Git"), i18n.T("外部空间里的文件来自不同的文件夹，\nGit 只能管理同一个文件夹里的文件。"))
-					return
 				case gitBlankUnread:
 					says(iconAlert, i18n.T("ArcMD 用不了这里的 Git 仓库"), i18n.T("文档不受影响，仍然可以打开和编辑。"))
 					ui.Text(func() string { a.watchModel(); return p.loadErr }).Selectable().Style(s.FontSize(12), s.TextAlign(s.Center), s.Pretty(true))
 					ui.DynamicOn(func() bool { a.watchModel(); return p.busy != gitIdle }, func(reading bool) {
 						a.button("git-blank-reload", i18n.T("重新读取"), sbtnSecondary, reading).OnClick(a.gitReload).Style(s.MarginTop(10))
 					})
-					return
 				}
-				says(iconGitBranch, i18n.T("还没有开启 Git"), i18n.T("开启后，所有空间的文档都会一起记录版本，\n每次提交都会留下一个版本，随时可以回去，也可以推送到远端。"))
-				ui.Show(func() bool { a.watchModel(); return len(a.gitLegacySpaces()) > 0 }, func() {
-					ui.Text(i18n.T("检测到旧版单空间 .git，开启时会自动备份并合并到全局版本控制。")).
-						Style(s.FontSize(12), s.TextAlign(s.Center), s.Pretty(true), s.MarginTop(2))
-				})
-				ui.Show(func() bool { a.watchModel(); return len(a.gitOutsideSpaces()) > 0 }, func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MarginTop(4)).Children(func() {
-						ui.Text(func() string {
-							a.watchModel()
-							return gitPlural("有 %d 个空间不在主目录内", len(a.gitOutsideSpaces()))
-						}).Style(s.FontSize(12))
-						a.button("git-blank-move-in", i18n.T("迁入主目录"), sbtnSecondary, false).OnClick(a.moveOutsideSpacesIntoGitRoot)
-					})
-				})
-				ui.DynamicOn(func() bool { a.watchModel(); return p.busy == gitStarting }, func(starting bool) {
-					label := i18n.T("开启 Git")
-					if starting {
-						label = i18n.T("正在开启…")
-					}
-					a.inSpaceColor(func() {
-						b := a.button("git-init", label, sbtnPrimary, starting).OnClick(a.gitInitRepo).Style(s.MarginTop(10))
-						if starting {
-							v.fx.shimmers(b)
-						}
-					})
-				})
-				ui.DynamicOn(func() string { a.watchModel(); return p.planned }, func(url string) {
-					label := i18n.T("先设置远端…")
-					if url != "" {
-						label = i18n.T("修改远端…")
-						ui.Text(fmt.Sprintf(i18n.T("远端已设好：%s"), gitOrigin("", url))).Style(s.FontSize(12), s.MarginTop(6), s.MaxWidth(s.Fill), s.MaxLines(2), s.TextAlign(s.Center))
-					}
-					a.button("git-init-remote", label, sbtnGhost, false).OnClick(a.openGitRemoteModal)
-				})
-				ui.Text(i18n.T(".arcmd 和系统临时文件会自动忽略")).Style(s.FontSize(12), s.MarginTop(v.either(34, 10)), s.TextAlign(s.Center))
 			})
 		})
 	})
@@ -1861,7 +1940,7 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 			panel.Children(func() {
 				ui.Themed(t).Style(s.Background(s.Transparent), s.Direction(s.Vertical), s.FontSize(13), s.TextColor(pal.ink)).Children(func() {
 					ui.Text(q.title).Style(s.FontWeight(600), s.FixedLineHeight(19))
-					ui.Text(q.text).Style(s.FontSize(12.5), s.FixedLineHeight(19), s.TextColor(pal.ink.Alpha(.72)), s.Margin(5, 3, 12, 0))
+					ui.Text(q.text).Style(s.FontSize(12.5), s.FixedLineHeight(19), s.TextColor(pal.ink.Alpha(.72)), s.Margin(5, 3, 12, 0), s.Balance(true))
 					ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
 						no := a.button("git-ask-no", i18n.T("取消"), sbtnSecondary, false).OnClick(func() { open.Set(false) })
 						variant := sbtnPrimary
@@ -1884,6 +1963,19 @@ func (a *App) gitQuestionPopup(l *sideLayout) {
 						} else {
 							yes.Focus()
 						}
+						// Tab would leave for the window behind the question,
+						// where Escape does not reach it.
+						panel.OnKey(func(k ui.KeyEvent) bool {
+							if k.Key != ui.KeyTab || k.Mods&^ui.Shift != 0 {
+								return false
+							}
+							if yes.Focused() {
+								no.Focus(gitByKey)
+							} else {
+								yes.Focus(gitByKey)
+							}
+							return true
+						})
 					})
 				})
 			})

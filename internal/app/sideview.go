@@ -211,11 +211,15 @@ func (a *App) inSpaceColor(build func()) {
 	modelView(a, func() shade { return a.paperShade }, build)
 }
 
-// swaps shows a text that comes in anew whenever it changes.
-func (v *sideView) swaps(text func() string, delay, ms, y float32, attrs ...s.Attr) {
+// swaps shows a text that comes in anew whenever it changes. While tip says
+// something, that shows under the pointer, and not only a text that is cut.
+func (v *sideView) swaps(text, tip func() string, delay, ms, y float32, attrs ...s.Attr) {
 	first := true
 	ui.DynamicOn(text, func(t string) {
 		el := ui.Text(t).Style(attrs...).TooltipTruncated()
+		if tip != nil {
+			el.Tooltip(tip)
+		}
 		if !first {
 			el.Style(v.fx.comes(delay, ms, y, 4))
 		}
@@ -284,7 +288,7 @@ func fades(ms float32) s.Attr {
 
 // title makes the title row: the name of the panel, what parts puts beside it
 // in the room there is, and the buttons that move the panel and close it.
-func (v *sideView) title(key string, icon *ui.SVG, closeTip string, close func(), parts func(room func() float32)) {
+func (v *sideView) title(key, closeTip string, close func(), parts func(room func() float32)) {
 	a := v.a
 	box := ui.Row().Key("side-title").Style(s.Align(s.Stretch), v.f.titleMoves()).PassThrough(true)
 	v.l.parts[sideTitle] = box
@@ -307,7 +311,7 @@ func (v *sideView) title(key string, icon *ui.SVG, closeTip string, close func()
 		row := ui.Row().Key(key).Style(
 			s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.PaddingStart(6), s.PaddingEnd(func() float32 { return max(1, caption()) }),
 			s.Gap(func() float32 {
-				if room() < 240 {
+				if room() < 300 {
 					return 3
 				}
 				return 7
@@ -317,10 +321,6 @@ func (v *sideView) title(key string, icon *ui.SVG, closeTip string, close func()
 			// Beside the document the row is level with the toolbar and
 			// drags the window as it does.
 			ui.Box().Style(s.Position(s.Absolute), s.Insets(0)).Hidden(v.f.titleBelow).DragWindow()
-			// What parts puts there needs the room more than this does.
-			ui.Show(func() bool { return room() >= 240 }, func() {
-				ui.Icon(icon).Style(s.FontSize(15), s.TextColor(s.Palette.Text.Alpha(.8)), s.NoShrink(true)).IgnoreInput(true)
-			})
 			parts(room)
 			ui.DynamicOn(v.below, func(below bool) {
 				icon, label := iconPanelBottom, i18n.T("移到下边")
@@ -331,6 +331,14 @@ func (v *sideView) title(key string, icon *ui.SVG, closeTip string, close func()
 			})
 			iconButton("side-close", iconX, i18n.T("收起面板"), closeTip, false).Style(s.NoShrink(true), s.Margin(0, 1)).OnClick(close)
 		})
+	})
+}
+
+// titleIcon starts the title row while shows says so: what follows needs the
+// room more than it does.
+func (v *sideView) titleIcon(icon *ui.SVG, shows func() bool) {
+	ui.Show(shows, func() {
+		ui.Icon(icon).Style(s.FontSize(15), s.TextColor(s.Palette.Text.Alpha(.8)), s.NoShrink(true)).IgnoreInput(true)
 	})
 }
 
@@ -486,7 +494,7 @@ func (v *sideView) fileRow(f sideFile) ui.Element {
 				return ""
 			}
 			return f.note()
-		}).Style(s.SingleLine(true), s.Shrink(100), s.MinWidth(0), s.FontSize(12), s.TextColor(pal.dim))
+		}).Style(s.SingleLine(true), s.Shrink(1e5), s.MinWidth(0), s.FontSize(12), s.TextColor(pal.dim))
 		ui.Box().Style(s.Grow(1))
 		ui.DynamicOn(f.change, func(ch sideChange) {
 			ui.Row().Style(s.Gap(7), s.FontSize(12.5), s.NoShrink(true), s.Align(s.Center)).Children(func() {
@@ -618,10 +626,10 @@ func (v *sideView) conflictCard(key, rel string, note func() string, get func() 
 				ui.Row().Style(s.Gap(7), s.MinWidth(0)).Children(func() {
 					ui.Text(gitFileName(rel)).Style(s.FontWeight(600), s.FixedLineHeight(18), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).TooltipTruncated()
 					if note != nil {
-						ui.Text(note).Style(s.FontSize(12), s.FixedLineHeight(18), s.SingleLine(true), s.TextColor(pal.dim), s.MinWidth(0), s.Shrink(100))
+						ui.Text(note).Style(s.FontSize(12), s.FixedLineHeight(18), s.SingleLine(true), s.TextColor(pal.dim), s.MinWidth(0), s.Shrink(1e5))
 					}
 				})
-				v.swaps(func() string { return get().says }, 0, 130, 4, s.FontSize(12), s.FixedLineHeight(17), s.SingleLine(true), s.TextColor(func() s.Color {
+				v.swaps(func() string { return get().says }, nil, 0, 130, 4, s.FontSize(12), s.FixedLineHeight(17), s.SingleLine(true), s.TextColor(func() s.Color {
 					if settled() {
 						return pal.ok
 					}
@@ -830,14 +838,28 @@ func (v *sideView) foot(key string, order int, there func() bool, get func() git
 					default:
 						ui.Icon(f.icon).Style(s.FontSize(16), s.TextColor(icon), s.NoShrink(true), comes)
 					}
+					// On one line the second text goes to the next, which does not
+					// show, where little more than its first letters would fit.
+					below := v.below
 					ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), comes, s.Direction(func() s.Axis {
-						if v.below() {
+						if below() {
 							return s.Horizontal
 						}
 						return s.Vertical
-					}), s.Gap(v.either(0, 9))).Children(func() {
-						ui.Text(f.title).Key("side-foot-title").Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(ink), s.SingleLine(true), s.NoShrink(v.below)).TooltipTruncated()
-						ui.Text(f.sub).Style(s.FontSize(12), s.FixedLineHeight(v.either(17, 18)), s.TextColor(pal.dim), s.SingleLine(true), s.MinWidth(0), s.Shrink(1)).TooltipTruncated()
+					}), s.Gap(v.either(0, 9)), s.Wrap(below), s.Overflow(s.Clip), s.Height(func() s.Length {
+						if below() {
+							return s.Px(18)
+						}
+						return s.Auto
+					})).Children(func() {
+						ui.Text(f.title).Key("side-foot-title").Style(s.FontSize(12.5), s.FixedLineHeight(18), s.TextColor(ink), s.SingleLine(true), s.NoShrink(below), s.MaxWidth(s.Percent(100))).TooltipTruncated()
+						ui.Text(f.sub).Style(s.FontSize(12), s.FixedLineHeight(v.either(17, 18)), s.TextColor(pal.dim), s.SingleLine(true), s.MinWidth(0), s.Shrink(1),
+							s.Grow(func() float32 { return b2f(below()) }), s.Basis(func() s.Length {
+								if below() {
+									return s.Px(64)
+								}
+								return s.Auto
+							})).TooltipTruncated()
 					})
 				})
 				named := true
