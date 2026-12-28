@@ -252,7 +252,7 @@ func gitChip(icon *ui.SVG, text string) gitWord {
 }
 
 // gitOne finds a number of one before a word for many.
-var gitOne = regexp.MustCompile(`\b1((?:\*\*)? (?:new |more |older |later |unchanged )?(?:commit|version|branch|file|change|conflict|event|paragraph|passage|document|line))(?:es|s)\b`)
+var gitOne = regexp.MustCompile(`\b1((?:\*\*)? (?:new |more |older |later |unchanged )?(?:commit|version|branch|file|change|conflict|event|paragraph|passage|document|line|space))(?:es|s)\b`)
 
 // gitPlural fills numbers into a text. English says "1 commit" but "2
 // commits", and its texts are written for many.

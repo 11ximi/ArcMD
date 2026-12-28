@@ -218,6 +218,9 @@ type Prefs struct {
 	// PendingUpdate is the version ArcMD restarted to install; the launch
 	// that runs it says ArcMD was updated, then clears it.
 	PendingUpdate string `json:"pendingUpdate,omitempty"`
+	// PendingUpdateFrom records the version ArcMD was running before restarting
+	// to install PendingUpdate; cleared together with PendingUpdate.
+	PendingUpdateFrom string `json:"pendingUpdateFrom,omitempty"`
 	// TourSeen is set once the tour of the window was finished or skipped.
 	// Until then every launch shows it: the first of a new installation,
 	// and the first after an update from a version that had no tour.

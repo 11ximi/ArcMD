@@ -168,7 +168,7 @@ func newMergeDemo(t *testing.T, files ...string) *gitDemo {
 	d.now = time.Date(2026, 10, 15, 14, 35, 0, 0, time.Local)
 	put := func(dir string, side int) {
 		for _, rel := range files {
-			writeGitTestDoc(t, dir, rel, mergeDemoText(t, rel)[side])
+			writeGitTestDoc(t, dir, d.repoRel(rel), mergeDemoText(t, rel)[side])
 		}
 	}
 	d.start("both changed "+strings.Join(files, ", "), func() {
@@ -214,7 +214,7 @@ func newPullDemo(t *testing.T, rel string, sides [3]string) *gitDemo {
 	d.push()
 	other := t.TempDir()
 	d.must(cloneInto(d.bare, other))
-	writeGitTestDoc(t, other, rel, sides[2])
+	writeGitTestDoc(t, other, d.repoRel(rel), sides[2])
 	gitCommitAt(t, other, "theirs", "", "周远", d.now.Add(-time.Hour))
 	d.must(pushFrom(other))
 	d.write(rel, sides[1])

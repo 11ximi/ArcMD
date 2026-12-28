@@ -253,7 +253,11 @@ func (a *App) paneToolbar(s *splitGroup, pane *splitPane, index int, width, capt
 					name = gitFileName(rel)
 				}
 				if width >= 325 {
-					fileIcon(rel, a.iconTitle(sp.ID, rel), 14)
+					var spID string
+					if sp != nil {
+						spID = sp.ID
+					}
+					fileIcon(rel, a.iconTitle(spID, rel), 14)
 				}
 			}
 			ui.Text(name).Style(style.FontSize(12), style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.TextColor(style.Palette.TextMuted))

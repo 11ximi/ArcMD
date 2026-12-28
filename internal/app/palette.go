@@ -638,7 +638,7 @@ func (a *App) appendCommands(out []action) []action {
 	}
 	cmd(i18n.T("插件…"), "", a.openPlugins)
 	cmdKey(i18n.T("查看变更和冲突"), "", "sync cloud changes conflicts 云端 同步 变更 冲突", a.openCloudPanel)
-	if a.gitSpace() != nil {
+	if a.gitRoot() != "" {
 		open := i18n.T("Git：打开版本控制")
 		if a.sideShows() == sideGit {
 			open = i18n.T("Git：收起版本控制")
@@ -649,7 +649,7 @@ func (a *App) appendCommands(out []action) []action {
 			cmd(i18n.T("Git：拉取"), "", func() { a.gitCommand(a.gitPull) })
 			cmd(i18n.T("Git：推送"), "", func() { a.gitCommand(a.gitPush) })
 		} else if a.gitPanel.loadErr == "" {
-			cmd(i18n.T("Git：在这个空间开启 Git"), "", func() { a.gitCommand(a.gitInitRepo) })
+			cmd(i18n.T("Git：开启 Git"), "", func() { a.gitCommand(a.gitInitRepo) })
 		}
 	}
 	place := i18n.T("面板：移到下边")

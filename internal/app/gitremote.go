@@ -20,7 +20,7 @@ import (
 
 type gitRemoteModalState struct {
 	open        bool
-	spaceID     string
+	repoRoot    string
 	remoteName  string
 	url         string
 	authType    spacegit.AuthType
@@ -71,51 +71,92 @@ func gitSecretKey(spaceID, kind string) string {
 	return "git-" + clean + "-" + kind
 }
 
-func (a *App) loadGitRemoteConfig(sp *space.Space) spacegit.RemoteConfig {
-	cfg := spacegit.RemoteConfig{Name: "origin"}
-	if sp == nil || sp.Root == "" {
-		return cfg
+func gitAuthSecretString(auth spacegit.AuthType) string {
+	switch auth {
+	case spacegit.AuthHTTPSToken:
+		return "https"
+	case spacegit.AuthSSHKey:
+		return "ssh"
+	default:
+		return "none"
 	}
-	if name, url, err := spacegit.GetRemote(sp.Root); err == nil {
-		if name != "" {
-			cfg.Name = name
-		}
-		cfg.URL = url
+}
+
+func putGitSecret(sec prefs.Secrets, key, val string) error {
+	if val == "" {
+		return sec.Delete(key)
 	}
+	return sec.Set(key, []byte(val))
+}
+
+func (a *App) loadGitSecretsByKey(keyID string, cfg *spacegit.RemoteConfig) {
 	sec := a.gitSecrets()
 	if cfg.URL == "" {
-		cfg.URL = a.gitPlannedRemote(sp)
+		if raw, err := sec.Get(gitSecretKey(keyID, "remote-url")); err == nil {
+			cfg.URL = strings.TrimSpace(string(raw))
+		}
 	}
-	if raw, err := sec.Get(gitSecretKey(sp.ID, "auth")); err == nil {
+	if raw, err := sec.Get(gitSecretKey(keyID, "auth")); err == nil {
 		switch strings.TrimSpace(string(raw)) {
-		case "https":
+		case "https", string(spacegit.AuthHTTPSToken):
 			cfg.AuthType = spacegit.AuthHTTPSToken
-		case "ssh":
+		case "ssh", string(spacegit.AuthSSHKey):
 			cfg.AuthType = spacegit.AuthSSHKey
 		}
 	}
-	if raw, err := sec.Get(gitSecretKey(sp.ID, "user")); err == nil {
+	if raw, err := sec.Get(gitSecretKey(keyID, "user")); err == nil {
 		cfg.Username = strings.TrimSpace(string(raw))
 	}
-	if raw, err := sec.Get(gitSecretKey(sp.ID, "token")); err == nil {
+	if raw, err := sec.Get(gitSecretKey(keyID, "token")); err == nil {
 		cfg.Token = string(raw)
 	}
-	if raw, err := sec.Get(gitSecretKey(sp.ID, "ssh-path")); err == nil {
+	if raw, err := sec.Get(gitSecretKey(keyID, "ssh-path")); err == nil {
 		cfg.SSHKeyPath = strings.TrimSpace(string(raw))
 	}
-	if raw, err := sec.Get(gitSecretKey(sp.ID, "ssh-pass")); err == nil {
+	if raw, err := sec.Get(gitSecretKey(keyID, "ssh-pass")); err == nil {
 		cfg.SSHPassphrase = string(raw)
 	}
+}
+
+func (a *App) loadLegacySpaceGitRemoteConfig(sp *space.Space) spacegit.RemoteConfig {
+	cfg := spacegit.RemoteConfig{Name: "origin"}
+	if sp == nil {
+		return cfg
+	}
+	if sp.Root != "" {
+		if name, url, err := spacegit.GetRemote(sp.Root); err == nil {
+			if name != "" {
+				cfg.Name = name
+			}
+			cfg.URL = url
+		}
+	}
+	a.loadGitSecretsByKey(sp.ID, &cfg)
 	return cfg
 }
 
-// gitPlannedRemote is the address that was saved for sp, for a space that has
-// no repository to keep it in.
-func (a *App) gitPlannedRemote(sp *space.Space) string {
-	if sp == nil {
-		return ""
+func (a *App) loadGitRemoteConfigForRoot(root string) spacegit.RemoteConfig {
+	cfg := spacegit.RemoteConfig{Name: "origin"}
+	if root != "" {
+		if name, url, err := spacegit.GetRemote(root); err == nil {
+			if name != "" {
+				cfg.Name = name
+			}
+			cfg.URL = url
+		}
 	}
-	raw, err := a.gitSecrets().Get(gitSecretKey(sp.ID, "remote-url"))
+	a.loadGitSecretsByKey(gitGlobalKey, &cfg)
+	return cfg
+}
+
+func (a *App) loadGitRemoteConfig(_ ...*space.Space) spacegit.RemoteConfig {
+	return a.loadGitRemoteConfigForRoot(a.gitRoot())
+}
+
+// gitPlannedRemote is the address saved before the global repository is
+// initialized.
+func (a *App) gitPlannedRemote(_ ...*space.Space) string {
+	raw, err := a.gitSecrets().Get(gitSecretKey(gitGlobalKey, "remote-url"))
 	if err != nil {
 		return ""
 	}
@@ -123,11 +164,11 @@ func (a *App) gitPlannedRemote(sp *space.Space) string {
 }
 
 // saveGitRemoteConfig keeps what rm holds, unless a later save was let in first.
-func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) error {
-	if sp == nil || sp.Root == "" {
+func (a *App) saveGitRemoteConfig(root string, rm *gitRemoteModalState) error {
+	if root == "" {
 		return nil
 	}
-	v, _ := a.gitPanel.saves.LoadOrStore(sp.ID, &gitSaved{})
+	v, _ := a.gitPanel.saves.LoadOrStore(gitGlobalKey, &gitSaved{})
 	last := v.(*gitSaved)
 	last.mu.Lock()
 	defer last.mu.Unlock()
@@ -139,8 +180,8 @@ func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) erro
 	if remName == "" {
 		remName = "origin"
 	}
-	if spacegit.IsRepo(sp.Root) {
-		if err := spacegit.SetRemote(sp.Root, remName, rm.url); err != nil {
+	if spacegit.IsRepo(root) {
+		if err := spacegit.SetRemote(root, remName, rm.url); err != nil {
 			return err
 		}
 		// What nobody changed here stays out of the repository: other Git
@@ -152,31 +193,25 @@ func (a *App) saveGitRemoteConfig(sp *space.Space, rm *gitRemoteModalState) erro
 			}
 		}
 		if author != rm.ownAuthor {
-			if err := spacegit.SetAuthor(sp.Root, author[0], author[1]); err != nil {
+			if err := spacegit.SetAuthor(root, author[0], author[1]); err != nil {
 				return err
 			}
 		}
 	}
 	// Only what the chosen way of signing in needs stays on the disk.
-	authStr, user, token, sshPath, sshPass := "none", "", "", "", ""
+	authStr, user, token, sshPath, sshPass := gitAuthSecretString(rm.authType), "", "", "", ""
 	switch rm.authType {
 	case spacegit.AuthHTTPSToken:
-		authStr, user, token = "https", strings.TrimSpace(rm.username), rm.token
+		user, token = strings.TrimSpace(rm.username), rm.token
 	case spacegit.AuthSSHKey:
-		authStr, sshPath, sshPass = "ssh", strings.TrimSpace(rm.sshKeyPath), rm.sshPass
+		sshPath, sshPass = strings.TrimSpace(rm.sshKeyPath), rm.sshPass
 	}
 	sec := a.gitSecrets()
 	for _, it := range [][2]string{
 		{"remote-url", strings.TrimSpace(rm.url)}, {"auth", authStr}, {"user", user},
 		{"token", token}, {"ssh-path", sshPath}, {"ssh-pass", sshPass},
 	} {
-		key, err := gitSecretKey(sp.ID, it[0]), error(nil)
-		if it[1] == "" {
-			err = sec.Delete(key)
-		} else {
-			err = sec.Set(key, []byte(it[1]))
-		}
-		if err != nil {
+		if err := putGitSecret(sec, gitSecretKey(gitGlobalKey, it[0]), it[1]); err != nil {
 			return err
 		}
 	}
@@ -200,18 +235,18 @@ func (a *App) forgetGitRemote(spaceID string) {
 }
 
 func (a *App) openGitRemoteModal() {
-	sp := a.gitSpace()
-	if sp == nil {
+	root := a.gitRoot()
+	if root == "" {
 		return
 	}
 	a.gitPanel.remote.stopTest()
-	cfg := a.loadGitRemoteConfig(sp)
+	cfg := a.loadGitRemoteConfig()
 	var own, user [2]string
-	own[0], own[1] = spacegit.OwnAuthor(sp.Root)
-	user[0], user[1] = spacegit.UserAuthor(sp.Root)
+	own[0], own[1] = spacegit.OwnAuthor(root)
+	user[0], user[1] = spacegit.UserAuthor(root)
 	a.gitPanel.remote = gitRemoteModalState{
 		open:        true,
-		spaceID:     sp.ID,
+		repoRoot:    root,
 		remoteName:  cfg.Name,
 		url:         cfg.URL,
 		authType:    cfg.AuthType,
@@ -278,17 +313,17 @@ func (a *App) testGitRemote() {
 func (a *App) submitGitRemote() {
 	p := &a.gitPanel
 	rm := &p.remote
-	sp := a.state.Get(rm.spaceID)
-	if sp == nil || rm.saving {
+	root := cmp.Or(rm.repoRoot, a.gitRoot())
+	if root == "" || rm.saving {
 		return
 	}
 	rm.stopTest()
 	rm.tests++
 	rm.saving, rm.testMsg = true, ""
-	with, at := *rm, &space.Space{ID: sp.ID, Root: sp.Root}
+	with := *rm
 	a.modelChanged()
 	a.inBackground(func() func() {
-		err := a.saveGitRemoteConfig(at, &with)
+		err := a.saveGitRemoteConfig(root, &with)
 		return func() {
 			defer a.modelChanged()
 			here := rm.open && rm.saving && rm.tests == with.tests
@@ -305,8 +340,8 @@ func (a *App) submitGitRemote() {
 			case here:
 				a.closeGitRemoteModal()
 			}
-			delete(p.checked, at.ID)
-			if cur := a.gitSpace(); cur == nil || cur.ID != at.ID {
+			delete(p.checked, root)
+			if a.gitRoot() != root {
 				return
 			}
 			if p.busy == gitIdle {

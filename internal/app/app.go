@@ -248,7 +248,8 @@ type App struct {
 	qa qaState
 	// gitPanel is version control (gitpanel.go, gitview.go), and side the
 	// place of its panel right of the document or below it (sidedock.go).
-	gitPanel gitPanelState
+	gitPanel            gitPanelState
+	gitApplyingManifest bool
 
 	merges      []*docMerge // what two sides changed and the user settles (docmerge.go)
 	keptMerges  []keptMerge // what they decided in an earlier run and did not come back to (docmergekeep.go)
@@ -1198,7 +1199,9 @@ func (a *App) saveState() {
 	a.captureSplits()
 	if err := a.store.Save(a.state); err != nil {
 		a.notify("保存空间设置失败。%v", err)
+		return
 	}
+	a.syncGitSpacesManifestOnSave()
 }
 
 // flush saves the open document now and reports whether it is safe to leave.

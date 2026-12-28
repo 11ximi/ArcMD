@@ -32,16 +32,17 @@ import (
 // commit, or since the last sync. It takes the place of a document's page,
 // whose own editor keeps its text, its caret and its scroll in the meantime.
 type docReview struct {
-	a     *App
-	space *space.Space
-	rel   string
-	cloud bool                // it is about what the cloud sync takes, and not about commits
-	home  *space.Space        // the current one while it shows
-	hash  string              // the commit; "" compares the last one with the file as it is
-	node  spacegit.CommitNode // the commit as it was then
-	by    string              // who made the commit, and when
-	over  *document           // whose page it takes: the file's own, or what showed before
-	mine  bool                // over is the file's own
+	a       *App
+	space   *space.Space
+	rel     string
+	repoRel string
+	cloud   bool                // it is about what the cloud sync takes, and not about commits
+	home    *space.Space        // the current one while it shows
+	hash    string              // the commit; "" compares the last one with the file as it is
+	node    spacegit.CommitNode // the commit as it was then
+	by      string              // who made the commit, and when
+	over    *document           // whose page it takes: the file's own, or what showed before
+	mine    bool                // over is the file's own
 	*fileVersions
 
 	files  *document      // loads the pictures the folder has
@@ -104,35 +105,39 @@ type versionPicture struct {
 // maxReviewedText is how long a text may be to be compared line by line.
 const maxReviewedText = 2 << 20
 
-// readVersions reads the file rel before and after the commit hash, or in the
-// last commit and as it is, and puts the two on one page. It runs in the
-// background, so sp is a copy. unsaved is what an open document has that the
-// folder does not.
-func readVersions(sp space.Space, hash, rel string, unsaved []byte, open map[string]bool) *fileVersions {
+// readVersions reads the file repoRel before and after the commit hash, or in
+// the last commit and as it is, and puts the two on one page. It runs in the
+// background, so sp is a copy when non-nil. unsaved is what an open document
+// has that the folder does not.
+func readVersions(repoRoot string, sp *space.Space, hash, repoRel, docRel string, unsaved []byte, open map[string]bool) *fileVersions {
 	v := &fileVersions{pictures: map[versionPicture]editor.ImageResource{}, boards: map[versionPicture]versionBoard{}}
-	if v.git, v.err = spacegit.OpenVersions(sp.Root, hash); v.err != nil {
+	if v.git, v.err = spacegit.OpenVersions(repoRoot, hash); v.err != nil {
 		return v
 	}
-	if v.before, v.existed, v.err = v.git.Old(rel); v.err != nil {
+	if v.before, v.existed, v.err = v.git.Old(repoRel); v.err != nil {
 		return v
 	}
-	if v.after, v.exists, v.err = v.git.New(rel); v.err != nil {
+	if v.after, v.exists, v.err = v.git.New(repoRel); v.err != nil {
 		return v
 	}
 	if unsaved != nil && v.exists {
 		v.after = unsaved
 	}
-	if full, err := vault.Resolve(sp.Root, rel); err == nil {
+	checkRoot, checkRel := repoRoot, repoRel
+	if sp != nil && sp.Root != "" {
+		checkRoot, checkRel = sp.Root, docRel
+	}
+	if full, err := vault.Resolve(checkRoot, checkRel); err == nil {
 		info, err := os.Stat(full)
 		v.here = err == nil && info.Mode().IsRegular()
 	}
-	v.pair(sp, rel, hash == "", open)
+	v.pair(repoRoot, sp, docRel, hash == "", open)
 	return v
 }
 
 // pair puts the two versions on one page, or finds what to show side by side.
 // working says that the new one is the file as it is.
-func (v *fileVersions) pair(sp space.Space, rel string, working bool, open map[string]bool) {
+func (v *fileVersions) pair(repoRoot string, sp *space.Space, rel string, working bool, open map[string]bool) {
 	v.size = int64(len(v.before))
 	switch {
 	case v.lost, vault.IsWhiteboard(rel), isDisplayImageExt(rel), !isReviewedText(v.before), !isReviewedText(v.after):
@@ -149,7 +154,9 @@ func (v *fileVersions) pair(sp space.Space, rel string, working bool, open map[s
 	d := merge.UnifiedDiff(string(v.before), string(v.after), 0)
 	v.added, v.removed = d.Added, d.Removed
 	v.compare(rel, open)
-	v.readPictures(sp, rel, working)
+	if sp != nil {
+		v.readPictures(repoRoot, *sp, rel, working)
+	}
 }
 
 // fileVersions reads the file rel as the last sync left it, or as an older
@@ -187,7 +194,7 @@ func (r *cloudRoot) fileVersions(rel string, open map[string]bool) *fileVersions
 			v.before, v.lost = v.after, false // it is what the sync took
 		}
 	}
-	v.pair(r.Space, rel, true, open)
+	v.pair("", &r.Space, rel, true, open)
 	if v.lost {
 		v.size = last.Files[rel].LocalSize
 	}
@@ -252,7 +259,7 @@ func readableLinks(text string) string {
 
 // readPictures finds the pictures only the old version shows, and reads those
 // that show at once. The folder has the ones of the file as it is.
-func (v *fileVersions) readPictures(sp space.Space, rel string, working bool) {
+func (v *fileVersions) readPictures(repoRoot string, sp space.Space, rel string, working bool) {
 	v.oldOnly = map[string]bool{}
 	if v.old != nil {
 		eachPicture(v.old.Blocks, func(url string) { v.oldOnly[url] = true })
@@ -263,9 +270,9 @@ func (v *fileVersions) readPictures(sp space.Space, rel string, working bool) {
 	want := func(url string, old bool) {
 		key := versionPicture{url, old}
 		if _, ok := v.pictures[key]; !ok && !isRemoteImageURL(url) {
-			v.pictures[key] = v.readPicture(sp, rel, url, old)
+			v.pictures[key] = v.readPicture(repoRoot, sp, rel, url, old)
 			if vault.IsWhiteboard(unescapeImagePath(url)) {
-				v.boards[key] = v.readBoard(sp, rel, url, old)
+				v.boards[key] = v.readBoard(repoRoot, sp, rel, url, old)
 			}
 		}
 	}
@@ -297,24 +304,24 @@ func eachPicture(blocks []*model.Block, do func(url string)) {
 }
 
 // readPicture reads the picture at url as the old or the new version has it.
-func (v *fileVersions) readPicture(sp space.Space, rel, url string, old bool) editor.ImageResource {
+func (v *fileVersions) readPicture(repoRoot string, sp space.Space, rel, url string, old bool) editor.ImageResource {
 	full, err := resolveDisplayImage(&sp, rel, url)
 	if err != nil {
 		return editor.ImageResource{Problem: editor.ImageInvalid}
 	}
-	if data, ok := v.readEmbedded(sp, full, old); ok {
+	if data, ok := v.readEmbedded(repoRoot, sp, full, old); ok {
 		return versionImage(full, data)
 	}
 	return decodeLocalImageSync(full) // not in the repository
 }
 
 // readBoard does the same with a whiteboard.
-func (v *fileVersions) readBoard(sp space.Space, rel, url string, old bool) versionBoard {
+func (v *fileVersions) readBoard(repoRoot string, sp space.Space, rel, url string, old bool) versionBoard {
 	full, err := resolveDisplayImage(&sp, rel, unescapeImagePath(url))
 	if err != nil {
 		return versionBoard{err: err}
 	}
-	data, ok := v.readEmbedded(sp, full, old)
+	data, ok := v.readEmbedded(repoRoot, sp, full, old)
 	if !ok {
 		if data, err = os.ReadFile(full); errors.Is(err, os.ErrNotExist) {
 			err = errors.New(i18n.T("这个路径下没有文件。"))
@@ -331,8 +338,12 @@ func (v *fileVersions) readBoard(sp space.Space, rel, url string, old bool) vers
 
 // readEmbedded is what the old or the new version has of the file at full. It
 // reports false for a file that is not in the repository.
-func (v *fileVersions) readEmbedded(sp space.Space, full string, old bool) ([]byte, bool) {
-	in, err := filepath.Rel(sp.Root, full)
+func (v *fileVersions) readEmbedded(repoRoot string, sp space.Space, full string, old bool) ([]byte, bool) {
+	base := repoRoot
+	if base == "" {
+		base = sp.Root
+	}
+	in, err := filepath.Rel(canonicalPathAny(base), canonicalPathAny(full))
 	if v.git == nil || err != nil || !filepath.IsLocal(in) {
 		return nil, false
 	}
@@ -340,7 +351,7 @@ func (v *fileVersions) readEmbedded(sp space.Space, full string, old bool) ([]by
 	if old {
 		read = v.git.Old
 	}
-	data, ok, err := read(in)
+	data, ok, err := read(filepath.ToSlash(in))
 	return data, ok && err == nil
 }
 
@@ -364,11 +375,20 @@ func versionImage(rel string, data []byte) editor.ImageResource {
 // gitReview shows what changed about the file rel since the last commit, or
 // in the commit hash.
 func (a *App) gitReview(rel, hash string) {
-	sp := a.gitSpace()
-	if sp == nil {
+	root := a.gitRoot()
+	if root == "" {
 		return
 	}
-	r := &docReview{a: a, space: sp, rel: rel, hash: hash, open: map[string]bool{}}
+	repoRel := a.gitNormalizeRepoRel(rel)
+	if repoRel == "" {
+		return
+	}
+	sp, docRel, ok := a.gitResolveRepoPath(repoRel)
+	if !ok || sp == nil {
+		sp = &space.Space{ID: gitGlobalKey, Name: "ArcMD", Root: root}
+		docRel = repoRel
+	}
+	r := &docReview{a: a, space: sp, rel: docRel, repoRel: repoRel, hash: hash, open: map[string]bool{}}
 	if n := a.gitPanel.node(hash); n != nil {
 		r.node = *n
 		r.by = n.Author + " · " + gitWhen(n.When, a.gitNow())
@@ -402,17 +422,24 @@ func (a *App) startReview(r *docReview) {
 			a.notify("无法读取差异：%v", v.err)
 			return
 		}
-		if v.forgotten(rel) {
+		if v.forgotten(rel) && sp != nil {
 			a.openAnywhere(sp.ID, rel)
 			a.notify("没有保留上次同步时的内容，看不到改了哪里。")
 			return
 		}
 		r.fileVersions, r.nth = v, nth
-		here := sp == a.state.ActiveSpace() || a.doc != nil && a.doc.space == sp && a.doc.rel == rel
-		if v.here && here && vault.IsDocument(rel) {
+		realSpace := sp != nil && sp.ID != gitGlobalKey
+		here := realSpace && (sp == a.state.ActiveSpace() || a.doc != nil && a.doc.space == sp && a.doc.rel == rel)
+		if v.here && realSpace && vault.IsDocument(rel) {
 			was := a.doc
-			a.openIn(sp, rel, func(d *document) { r.cover(d, d != was) })
-			return
+			if here {
+				a.openIn(sp, rel, func(d *document) { r.cover(d, d != was) })
+				return
+			}
+			if !r.cloud {
+				a.openAnywhere(sp.ID, rel, func(d *document) { r.cover(d, d != was) })
+				return
+			}
 		}
 		a.closeWhatsNew()
 		r.cover(a.pageInFront(), true)
@@ -449,12 +476,20 @@ func (r *docReview) read(done func(v *fileVersions, nth int)) {
 		})
 		return
 	}
-	sp, hash := *r.space, r.hash
+	var spCopy *space.Space
+	if r.space != nil {
+		cp := *r.space
+		spCopy = &cp
+	}
+	repoRoot, repoRel, hash := r.a.gitRoot(), r.repoRel, r.hash
+	if repoRel == "" && r.space != nil && r.space.ID != gitGlobalKey {
+		repoRel, _ = r.a.gitRepoRel(r.space, rel)
+	}
 	var unsaved []byte
-	if hash == "" {
+	if hash == "" && r.space != nil && r.space.ID != gitGlobalKey {
 		unsaved = r.a.unsavedFile(r.space, rel)
 	}
-	gitDo(r.a, func() *fileVersions { return readVersions(sp, hash, rel, unsaved, open) }, func(v *fileVersions) { done(v, nth) })
+	gitDo(r.a, func() *fileVersions { return readVersions(repoRoot, spCopy, hash, repoRel, rel, unsaved, open) }, func(v *fileVersions) { done(v, nth) })
 }
 
 // unsavedFile is what the file rel would be if its open document were saved
@@ -537,7 +572,7 @@ func (a *App) setReview(d *document, r *docReview) {
 
 // own reports whether the review is about the document whose page it takes.
 func (r *docReview) own() bool {
-	return r.over != nil && r.over.space == r.space && r.over.rel == r.rel
+	return r.space != nil && r.space.ID != gitGlobalKey && r.over != nil && r.over.space == r.space && r.over.rel == r.rel
 }
 
 // pageShows reports whether the page is that of the document rel of a space,
@@ -555,7 +590,10 @@ func (a *App) pageShows(space, rel string) bool {
 // since the last commit, or in the commit hash.
 func (a *App) reviewing(rel, hash string) bool {
 	r := a.reviewFor(a.doc)
-	return r != nil && !r.cloud && r.space == a.gitSpace() && r.rel == rel && r.hash == hash
+	if r == nil || r.cloud || r.hash != hash {
+		return false
+	}
+	return r.repoRel == a.gitNormalizeRepoRel(rel)
 }
 
 // cloudReviewing reports whether the page shows what changed about a file
@@ -628,7 +666,10 @@ func (r *docReview) commit() spacegit.CommitNode {
 // canRewind reports whether the space can go back to the commit of r.
 func (r *docReview) canRewind() bool {
 	p, n := &r.a.gitPanel, r.commit()
-	return n.Reachable && n.Hash != p.snap.HeadHash && p.snap.PendingMerge == nil && r.a.gitSpace() == r.space
+	if !n.Reachable || n.Hash == p.snap.HeadHash || p.snap.PendingMerge != nil || r.a.gitRoot() == "" {
+		return false
+	}
+	return r.space != nil && (r.space.ID == gitGlobalKey || r.a.gitManagedSpace(r.space))
 }
 
 func (r *docReview) do(what string, from ui.Element) {
@@ -749,11 +790,10 @@ func (r *docReview) commands(cmd func(title, hint string, run func())) {
 	cmd(leave, "Esc", r.leave)
 }
 
-// closeReviews has every page about the commits of the space sp show its
-// document again.
-func (a *App) closeReviews(sp *space.Space) {
+// closeAllGitReviews closes all open Git commit/working-tree diff reviews.
+func (a *App) closeAllGitReviews() {
 	for _, d := range append(a.residentDocuments(), nil) {
-		if r := a.reviewFor(d); r != nil && !r.cloud && r.space == sp {
+		if r := a.reviewFor(d); r != nil && !r.cloud {
 			r.leave()
 		}
 	}
@@ -834,6 +874,9 @@ func (a *App) translateReviews() {
 
 // picture is a picture of the page: the folder's, or one a version has.
 func (r *docReview) picture(url string, probe bool) editor.ImageResource {
+	if r.space == nil {
+		return editor.ImageResource{Problem: editor.ImageInvalid}
+	}
 	old := r.oldOnly[url]
 	if isRemoteImageURL(url) || r.hash == "" && !old {
 		if probe {
@@ -845,14 +888,14 @@ func (r *docReview) picture(url string, probe bool) editor.ImageResource {
 	if res, ok := r.pictures[key]; ok {
 		return res
 	}
-	sp, v, post := *r.space, r.fileVersions, r.a.asyncPost()
+	repoRoot, sp, v, post := r.a.gitRoot(), *r.space, r.fileVersions, r.a.asyncPost()
 	if post == nil {
-		v.pictures[key] = v.readPicture(sp, r.rel, url, old)
+		v.pictures[key] = v.readPicture(repoRoot, sp, r.rel, url, old)
 		return v.pictures[key]
 	}
 	v.pictures[key] = editor.ImageResource{Loading: true, Local: true}
 	go func() {
-		res := v.readPicture(sp, r.rel, url, old)
+		res := v.readPicture(repoRoot, sp, r.rel, url, old)
 		post(func() {
 			v.pictures[key] = res
 			r.ed.InvalidateImage(url)
@@ -863,6 +906,9 @@ func (r *docReview) picture(url string, probe bool) editor.ImageResource {
 
 // board is a whiteboard in the text: the folder's, or one a version has.
 func (r *docReview) board(url string) (*whiteboard.Scene, uint64, error) {
+	if r.space == nil {
+		return nil, 0, errors.New(i18n.T("这个路径下没有文件。"))
+	}
 	old := r.oldOnly[url]
 	if r.hash == "" && !old {
 		return r.a.loadWhiteboardFor(r.files, url)
@@ -870,13 +916,13 @@ func (r *docReview) board(url string) (*whiteboard.Scene, uint64, error) {
 	key := versionPicture{url, old}
 	b, ok := r.boards[key]
 	if !ok {
-		sp, v, post := *r.space, r.fileVersions, r.a.asyncPost()
+		repoRoot, sp, v, post := r.a.gitRoot(), *r.space, r.fileVersions, r.a.asyncPost()
 		if post == nil {
-			b = v.readBoard(sp, r.rel, url, old)
+			b = v.readBoard(repoRoot, sp, r.rel, url, old)
 		} else {
 			b.err = errors.New(i18n.T("正在读取…"))
 			go func() {
-				b := v.readBoard(sp, r.rel, url, old)
+				b := v.readBoard(repoRoot, sp, r.rel, url, old)
 				post(func() {
 					v.boards[key] = b
 					r.ed.RefreshResources()
@@ -902,12 +948,12 @@ func (a *App) reviews() []*docReview {
 // file without changes shows as itself.
 func (a *App) refreshReviews(cloud bool) {
 	a.reviewsOld = a.reviewReads
-	sp, same := a.gitSpace(), spacegit.SameFile
+	same := spacegit.SameFile
 	if cloud {
 		same = bytes.Equal // the sync takes other line endings too
 	}
 	for _, r := range a.reviews() {
-		if r.cloud != cloud || !cloud && (r.hash != "" || r.space != sp) {
+		if r.cloud != cloud || !cloud && r.hash != "" {
 			continue
 		}
 		if r.mine && (!r.own() || r.over.shownReview() == nil) {
@@ -940,7 +986,7 @@ func (a *App) refreshReviews(cloud bool) {
 
 // replace shows v where r showed what the file was a moment ago.
 func (r *docReview) replace(v *fileVersions, nth int) {
-	next := &docReview{a: r.a, space: r.space, rel: r.rel, cloud: r.cloud, open: r.open, fileVersions: v, seen: true, nth: nth}
+	next := &docReview{a: r.a, space: r.space, rel: r.rel, repoRel: r.repoRel, cloud: r.cloud, open: r.open, fileVersions: v, seen: true, nth: nth}
 	r.next = next
 	next.show(r.over, false)
 	if next.since = (time.Time{}); v.cmp != nil && !maps.Equal(v.unfolded, r.open) {

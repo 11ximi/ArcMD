@@ -115,11 +115,7 @@ func (a *App) View() {
 	// Not only the user leaves a space: it may be removed, or another program
 	// may ask for a document of another one.
 	ui.Watch(func() string { a.watchModel(); return a.state.Active }, func(string, string) {
-		id := ""
-		if sp := a.gitSpace(); sp != nil {
-			id = sp.ID
-		}
-		if a.gitPanel.commits != nil && a.gitPanel.spaceID != id {
+		if a.gitPanel.commits == nil || a.gitPanel.repoRoot != a.gitRoot() {
 			a.syncGitSpace()
 		}
 		if a.cloud.space != a.state.Active {
@@ -814,9 +810,10 @@ func (a *App) mainWithDock(dock func() float32) {
 					// Neither the dock slide nor a pager tint changes its content.
 					if showTabs.Get() {
 						st := toolbarState{topTabs: true, doc: a.doc, rel: rel, news: a.updates.whatsNewOpen, qa: a.qa.open,
-							git:   a.gitPanel.snap.IsRepo || a.gitPanel.open,
-							cloud: a.cloudInToolbar(),
-							panel: int(pw + .5), caption: a.captionWidth(), bar: c.TitleBar().Get(),
+							presentation: documentPresentation{newsVersion: a.updates.whatsNewVersion, newsFrom: a.updates.whatsNewFrom},
+							git:          a.gitPanel.snap.IsRepo || a.gitPanel.open,
+							cloud:        a.cloudInToolbar(),
+							panel:        int(pw + .5), caption: a.captionWidth(), bar: c.TitleBar().Get(),
 							dark:       a.paperLook.Dark,
 							topTreeRev: a.sidebarRevision}
 						if sp := a.state.ActiveSpace(); sp != nil {
@@ -921,7 +918,7 @@ func (a *App) mainWithDock(dock func() float32) {
 type documentPresentation struct {
 	archivePage                          string
 	archiveRail                          bool
-	newsVersion                          string
+	newsVersion, newsFrom                string
 	draftName, draftIcon, draftSymbol    string
 	draftRoot                            string
 	draftCardOpen                        bool
@@ -936,7 +933,7 @@ type documentPresentation struct {
 
 func (a *App) pagePresentation(d *document) documentPresentation {
 	a.watchModel()
-	m := documentPresentation{newsVersion: a.updates.whatsNewVersion, doc: d, space: a.state.ActiveSpace(), news: a.updates.whatsNewOpen, draft: a.spaceForm.open && a.spaceForm.id == "", dark: a.paperDark}
+	m := documentPresentation{newsVersion: a.updates.whatsNewVersion, newsFrom: a.updates.whatsNewFrom, doc: d, space: a.state.ActiveSpace(), news: a.updates.whatsNewOpen, draft: a.spaceForm.open && a.spaceForm.id == "", dark: a.paperDark}
 	if m.draft {
 		m.draftName = a.spaceForm.name
 		m.draftIcon = a.spaceForm.icon
@@ -1147,7 +1144,7 @@ func (a *App) toolbar(compact bool, caption, cardWidth float32, bar ui.TitleBar)
 		})
 		ui.Box().Style(style.Width(6))
 		if a.updates.whatsNewOpen {
-			a.whatsNewCorner()
+			a.whatsNewCorner(cardWidth)
 		} else {
 			a.documentCornerWidth(a.doc, cardWidth)
 			a.cloudToolbarButton(t)
@@ -1212,9 +1209,13 @@ func (a *App) address(reserveDrag bool) {
 			if ver == "" {
 				ver = Version
 			}
+			label := "v" + ver + " " + i18n.T("更新日志") + ".md"
+			if a.updates.whatsNewFrom != "" {
+				label = "v" + a.updates.whatsNewFrom + "→v" + ver + " " + i18n.T("更新日志") + ".md"
+			}
 			ui.Icon(iconFile).Style(style.FontSize(15), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 			ui.Text("ArcMD /").Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-			ui.Text("v"+ver+" "+i18n.T("更新日志")+".md").Style(style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+			ui.Text(label).Style(style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			return
 		}
 		if c := a.coverFor(a.doc); c != nil && !c.own() {
@@ -1262,15 +1263,23 @@ func (a *App) address(reserveDrag bool) {
 
 // addressOf shows where the file rel of sp is.
 func (a *App) addressOf(sp *space.Space, rel string) {
-	fileIcon(rel, a.iconTitle(sp.ID, rel), 16)
-	parts := []string{sp.Name}
+	var spID string
+	spName := "ArcMD"
+	if sp != nil {
+		spID = sp.ID
+		if sp.Name != "" {
+			spName = sp.Name
+		}
+	}
+	fileIcon(rel, a.iconTitle(spID, rel), 16)
+	parts := []string{spName}
 	if dir := path.Dir(rel); dir != "." {
 		parts = append(parts, strings.Split(dir, "/")...)
 	}
 	// The name of the file is cut once there is no room for the folders.
 	ui.Text(strings.Join(parts, " / ")+" /").Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Shrink(1000), style.MinWidth(0))
 	tip := rel
-	if sp.IsExternal() {
+	if sp != nil && sp.IsExternal() {
 		tip = sp.ExternalFiles[rel]
 	}
 	ui.Text(path.Base(rel)).Style(style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0)).Tooltip(tip)

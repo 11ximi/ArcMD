@@ -283,7 +283,7 @@ func (a *App) switchSidePlace() {
 	}
 	switch {
 	case a.sideOpen():
-	case a.cloud.open || !a.gitPanel.open && a.gitSpace() == nil:
+	case a.cloud.open || !a.gitPanel.open && a.gitRoot() == "":
 		a.openCloudPanel()
 	default:
 		a.openGitPanel()

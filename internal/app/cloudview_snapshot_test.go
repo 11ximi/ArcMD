@@ -118,13 +118,14 @@ func (d *cloudDemo) syncs() {
 // repository has the space use version control as well.
 func (d *cloudDemo) repository() {
 	d.t.Helper()
-	_, err := git.PlainInitWithOptions(d.root, &git.PlainInitOptions{
+	repoRoot := d.a.gitRoot()
+	_, err := git.PlainInitWithOptions(repoRoot, &git.PlainInitOptions{
 		InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")},
 	})
 	d.must(err)
-	d.must(spacegit.EnsureGitignore(d.root))
-	d.must(spacegit.SetAuthor(d.root, "林夏", "linxia@example.com"))
-	d.commit("初始提交", "", "林夏", time.Date(2026, 10, 14, 9, 30, 0, 0, time.Local))
+	d.must(spacegit.EnsureGitignore(repoRoot))
+	d.must(spacegit.SetAuthor(repoRoot, "林夏", "linxia@example.com"))
+	gitCommitAt(d.t, repoRoot, "初始提交", "", "林夏", time.Date(2026, 10, 14, 9, 30, 0, 0, time.Local))
 }
 
 type cloudShot struct {

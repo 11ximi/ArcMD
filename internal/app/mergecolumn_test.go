@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +21,7 @@ func columnDemo(t *testing.T, source database.SourceType, mine, theirs func(*dat
 	db := database.NewDefault("任务", database.SourceConfig{Type: source})
 	db.Properties = append(db.Properties, database.Property{ID: "prop_owner", Key: "owner", Name: "负责人", Type: database.PropText})
 	db.Views[0].Properties = append(db.Views[0].Properties, database.ViewProperty{PropertyID: "prop_owner", Visible: true})
-	store := database.NewStore(d.root, docDemoTasks, db)
+	store := database.NewStore(d.spaceDir(), docDemoTasks, db)
 	for _, name := range []string{"回归测试", "灰度名单", "官网文案", "发布说明", "定价说明", "用户访谈", "周报"} {
 		_, err := store.CreateRecord(name, nil, "")
 		d.must(err)
@@ -32,10 +33,10 @@ func columnDemo(t *testing.T, source database.SourceType, mine, theirs func(*dat
 	d.push()
 	other := t.TempDir()
 	d.must(cloneInto(d.bare, other))
-	editTasks(t, other, theirs)
+	editTasks(t, filepath.Join(other, "Personal"), theirs)
 	gitCommitAt(t, other, "改任务表", "", "周远", d.now)
 	d.must(pushFrom(other))
-	editTasks(t, d.root, mine)
+	editTasks(t, d.spaceDir(), mine)
 	d.commit("改任务表", "", "林夏", d.now)
 	d.show()
 	d.a.gitPull()
@@ -204,7 +205,7 @@ func TestMergeOfAColumnDeletedOnEachSide(t *testing.T) {
 				}
 				d.tap("完成合并")
 				settleGit(d.tt)
-				store, err := database.Open(d.root, docDemoTasks, nil)
+				store, err := database.Open(d.spaceDir(), docDemoTasks, nil)
 				d.must(err)
 				for i, id := range []string{"prop_date", "prop_owner"} {
 					p, _ := store.Database().PropertyByID(id)

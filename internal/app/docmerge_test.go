@@ -629,10 +629,10 @@ func TestMergeOfAPictureUnderAnotherName(t *testing.T) {
 	d.push()
 	other := t.TempDir()
 	d.must(cloneInto(d.bare, other))
-	writeGitTestDoc(t, other, "Photo.png", sides[2])
+	writeGitTestDoc(t, other, d.repoRel("Photo.png"), sides[2])
 	gitCommitAt(t, other, "换一张照片", "", "周远", d.now)
 	d.must(pushFrom(other))
-	d.must(os.Remove(filepath.Join(d.root, "Photo.png")))
+	d.must(os.Remove(d.file("Photo.png")))
 	d.write("photo.png", sides[1])
 	_, err := spacegit.CommitAll(d.root, "改名并换一张", "", "林夏", "lin@example.com")
 	d.must(err)
@@ -684,7 +684,7 @@ func TestMergeOfAWhiteboard(t *testing.T) {
 	other := t.TempDir()
 	d.must(cloneInto(d.bare, other))
 	theirs := board(300)
-	writeGitTestDoc(t, other, rel, theirs)
+	writeGitTestDoc(t, other, d.repoRel(rel), theirs)
 	gitCommitAt(t, other, "移到右边", "", "周远", d.now)
 	d.must(pushFrom(other))
 	mine := board(150)
@@ -796,15 +796,15 @@ func taskRows(text string) string {
 func newDatabaseDemo(t *testing.T, mine, theirs func(root string)) *gitDemo {
 	t.Helper()
 	d := newGitDemo(t)
-	writeTasks(t, d.root)
+	writeTasks(t, d.spaceDir())
 	d.commit("建一张任务表", "", "林夏", d.now)
 	d.push()
 	other := t.TempDir()
 	d.must(cloneInto(d.bare, other))
-	theirs(other)
+	theirs(filepath.Join(other, "Personal"))
 	gitCommitAt(t, other, "改任务表", "", "周远", d.now)
 	d.must(pushFrom(other))
-	mine(d.root)
+	mine(d.spaceDir())
 	d.commit("改任务表", "", "林夏", d.now)
 	d.show()
 	d.a.open(docDemoTasks)
@@ -911,7 +911,7 @@ func TestPullAsksNothingAboutTheTableOfADatabase(t *testing.T) {
 	d.settledTasks("回归测试 未开始，灰度名单 未开始，官网文案 未开始，发布说明 未开始，定价说明 未开始")
 
 	d = newDatabaseDemo(t, func(root string) { setTask(t, root, "灰度名单", "进行中") }, func(root string) { setTask(t, root, "灰度名单", "已完成") })
-	if pm := d.a.gitPanel.snap.PendingMerge; pm == nil || len(pm.Conflicts) != 1 || pm.Conflicts[0].Path != taskRecord {
+	if pm := d.a.gitPanel.snap.PendingMerge; pm == nil || len(pm.Conflicts) != 1 || pm.Conflicts[0].Path != d.repoRel(taskRecord) {
 		t.Fatalf("expected a question about the record alone, got %+v", pm)
 	}
 	d.a.gitResolve(taskRecord)
@@ -1152,7 +1152,7 @@ func TestMergeOfADeletedFile(t *testing.T) {
 		d.push()
 		other := t.TempDir()
 		d.must(cloneInto(d.bare, other))
-		d.must(os.Remove(filepath.Join(other, gitDemoRoadmap)))
+		d.must(os.Remove(filepath.Join(other, filepath.FromSlash(d.repoRel(gitDemoRoadmap)))))
 		gitCommitAt(t, other, "删掉路线图", "", "周远", d.now)
 		d.must(pushFrom(other))
 		d.add(gitDemoRoadmap, "再加一条。\n")
@@ -1200,9 +1200,9 @@ func newDeletedDemo(t *testing.T, more ...string) *gitDemo {
 	d.push()
 	other := t.TempDir()
 	d.must(cloneInto(d.bare, other))
-	d.must(os.Remove(filepath.Join(other, gitDemoRoadmap)))
+	d.must(os.Remove(filepath.Join(other, filepath.FromSlash(d.repoRel(gitDemoRoadmap)))))
 	for _, rel := range more {
-		writeGitTestDoc(t, other, rel, mergeDemoText(t, rel)[2])
+		writeGitTestDoc(t, other, d.repoRel(rel), mergeDemoText(t, rel)[2])
 		d.write(rel, mergeDemoText(t, rel)[1])
 	}
 	gitCommitAt(t, other, "删掉路线图", "", "周远", d.now.Add(-time.Hour))
@@ -1268,7 +1268,7 @@ func TestMergeGoesOnAfterADeletedFile(t *testing.T) {
 		release := d.held()
 		d.must(d.tt.Click("删掉这个文件"))
 		settleMerge(d.tt)
-		d.must(os.Remove(filepath.Join(d.root, gitDemoRoadmap)))
+		d.must(os.Remove(d.file(gitDemoRoadmap)))
 		d.a.filesChanged(d.a.state.ActiveSpace().ID, []mygo.FileEvent{{Op: mygo.FileRemove, Path: gitDemoRoadmap}})
 		if d.soon("已被移动或删除") {
 			t.Fatal("told that the file went")
@@ -1324,7 +1324,7 @@ func TestCloudMergeGoesOnAfterADeletedFile(t *testing.T) {
 			if !ok || c.source != mergeCloud {
 				t.Fatal("setup: no conflict of the cloud")
 			}
-			d.must(os.Remove(filepath.Join(d.root, gitDemoRoadmap))) // no watch tells
+			d.must(os.Remove(d.file(gitDemoRoadmap))) // no watch tells
 			c.whole = true
 			d.a.openConflict(c)
 			settleMerge(d.tt)
@@ -1350,7 +1350,7 @@ func TestCloudMergeGoesOnAfterADeletedFile(t *testing.T) {
 func TestMergeTellsOfAFileAnotherProgramDeleted(t *testing.T) {
 	gone := func(d *gitDemo) {
 		d.t.Helper()
-		d.must(os.Remove(filepath.Join(d.root, gitDemoRoadmap)))
+		d.must(os.Remove(d.file(gitDemoRoadmap)))
 		d.a.checkDisk()
 		if !d.soon("「Q4 产品路线图」已被移动或删除。") {
 			d.t.Fatalf("not told: %q", d.tt.Texts())
@@ -1532,8 +1532,8 @@ func TestTheSideOfADiskConflictThatCannotBeKept(t *testing.T) {
 	for _, press := range []string{"用磁盘上的版本", "保留我的修改"} {
 		d := newDiskDemo(t)
 		doc, mine := d.a.doc, d.a.doc.text()
-		d.must(os.RemoveAll(filepath.Join(d.root, ".arcmd")))
-		d.must(os.WriteFile(filepath.Join(d.root, ".arcmd"), nil, 0o600))
+		d.must(os.RemoveAll(d.file(".arcmd")))
+		d.must(os.WriteFile(d.file(".arcmd"), nil, 0o600))
 		d.tap(press)
 		d.has("另一份留不下副本", "再选一次就不保留它", "用磁盘上的版本", "保留我的修改")
 		if d.a.doc != doc || !doc.conflict || doc.text() != mine || d.read(gitDemoMinutes) != mergeDemoDisk[2] {
@@ -1556,7 +1556,7 @@ func TestMissingFileStrip(t *testing.T) {
 	d.tap("保留我的修改")
 	d.a.doc.ed.SetSelection(0, 0)
 	d.a.doc.ed.ReplaceText(nil, "新的")
-	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes))))
+	d.must(os.Remove(d.file(gitDemoMinutes)))
 	d.a.checkDisk()
 	settleMerge(d.tt)
 	d.has("文件已被移动或删除，这里还有没保存的修改", "放弃修改并关闭")
@@ -2230,7 +2230,7 @@ func TestMergePlacesHaveNamesOfTheirOwn(t *testing.T) {
 			d.push()
 			other := t.TempDir()
 			d.must(cloneInto(d.bare, other))
-			writeGitTestDoc(t, other, "安排.md", text("十点", "八点", "二"))
+			writeGitTestDoc(t, other, d.repoRel("安排.md"), text("十点", "八点", "二"))
 			gitCommitAt(t, other, "改安排", "", "周远", d.now)
 			d.must(pushFrom(other))
 			d.write("安排.md", text("十一点", "九点", "三"))

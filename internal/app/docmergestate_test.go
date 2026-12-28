@@ -171,7 +171,7 @@ func TestMergeOfAFileThatWent(t *testing.T) {
 			d.tap("解决冲突")
 			d.tap("采用远端")
 			if c.moves {
-				d.must(os.Rename(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes)), filepath.Join(d.root, filepath.FromSlash(moved))))
+				d.must(os.Rename(d.file(gitDemoMinutes), d.file(moved)))
 				d.a.moved(d.a.state.ActiveSpace(), gitDemoMinutes, moved)
 			} else {
 				d.a.trash(gitDemoMinutes)
@@ -212,7 +212,7 @@ func TestMergeOfADocumentWhoseFileWent(t *testing.T) {
 	d.tap("解决冲突")
 	d.merge().chooseRest(1)
 	settleMerge(d.tt)
-	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes)))) // no watch tells
+	d.must(os.Remove(d.file(gitDemoMinutes))) // no watch tells
 	d.tap("完成合并")
 	settleGit(d.tt)
 	settleMerge(d.tt)
@@ -239,7 +239,7 @@ func TestMergeOfADocumentWhoseFileWent(t *testing.T) {
 // one stays: that is a document like any other.
 func TestConflictCopyOfADocumentThatWent(t *testing.T) {
 	d := newCopyDemo(t)
-	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes))))
+	d.must(os.Remove(d.file(gitDemoMinutes)))
 	d.a.refreshTree()
 	d.a.invalidateConflictsCache()
 	d.a.modelChanged()
@@ -964,8 +964,8 @@ func TestMergeOwnTextOfAPlaceThatIsGone(t *testing.T) {
 // moves gives a file another name, as other programs do.
 func (d *gitDemo) moves(from, to string) {
 	d.t.Helper()
-	d.must(os.MkdirAll(filepath.Dir(filepath.Join(d.root, filepath.FromSlash(to))), 0o755))
-	d.must(os.Rename(filepath.Join(d.root, filepath.FromSlash(from)), filepath.Join(d.root, filepath.FromSlash(to))))
+	d.must(os.MkdirAll(filepath.Dir(d.file(to)), 0o755))
+	d.must(os.Rename(d.file(from), d.file(to)))
 	d.a.moved(d.a.state.ActiveSpace(), from, to)
 }
 
@@ -1553,7 +1553,7 @@ func TestMergePlacesShowAChangedDatabase(t *testing.T) {
 		sides[i] = "# 手册\n\n先看这一节。\n\n" + editor.FormatDatabaseEmbed(editor.DatabaseEmbedSpec{Target: docDemoTasks, Height: h}, "| 名称 |\n| --- |\n| 发布清单 |") + "\n\n再继续。\n"
 	}
 	d := newSyncDemo(t, "手册.md", sides, persistedConflict{})
-	writeTasks(t, d.root)
+	writeTasks(t, d.spaceDir())
 	d.a.refreshTree()
 	d.a.toggleSidebar()
 	d.tt.Resize(1500, 1400)
@@ -1570,7 +1570,7 @@ func TestMergePlacesShowAChangedDatabase(t *testing.T) {
 	if n := done(); n != 0 {
 		t.Fatalf("setup: %d are done", n)
 	}
-	setTask(t, d.root, "回归测试", "已完成")
+	setTask(t, d.spaceDir(), "回归测试", "已完成")
 	d.a.filesChanged(d.a.state.ActiveSpace().ID, []mygo.FileEvent{written(docDemoTasks), written("任务/回归测试.md")})
 	settleMerge(d.tt)
 	if n := done(); n != 2 {
@@ -1681,7 +1681,7 @@ func TestConflictOfADocumentRenamedInCase(t *testing.T) {
 		for _, begun := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, begun %v", name, begun), func(t *testing.T) {
 				d := c.open(t)
-				if _, err := os.Stat(filepath.Join(d.root, "JOURNAL")); err != nil {
+				if _, err := os.Stat(d.file("JOURNAL")); err != nil {
 					t.Skip("this disk has both")
 				}
 				d.a.trashFile = os.Remove
@@ -1733,7 +1733,7 @@ func TestMergeOfAWholeFileThatGetsLocked(t *testing.T) {
 	d.push()
 	other := t.TempDir()
 	d.must(cloneInto(d.bare, other))
-	d.must(os.Remove(filepath.Join(other, gitDemoRoadmap)))
+	d.must(os.Remove(filepath.Join(other, filepath.FromSlash(d.repoRel(gitDemoRoadmap)))))
 	gitCommitAt(t, other, "删掉路线图", "", "周远", d.now)
 	d.must(pushFrom(other))
 	d.add(gitDemoRoadmap, "再加一条。\n")

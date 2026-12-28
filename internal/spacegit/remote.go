@@ -717,6 +717,12 @@ func mergeFile(repo *git.Repository, rel string, b, l, r object.TreeEntry) (obje
 	sides := texts
 	// A document one side deleted has no text to merge with.
 	both := !cf.Binary && cf.LocalExists && cf.RemoteExists
+	if both && rel == SpacesManifestFile {
+		if mergedManifest, ok := MergeSpacesManifest(texts[0], texts[1], texts[2]); ok {
+			to.Hash, err = writeBlob(repo, []byte(merge.WithLineEndingsOf(mergedManifest, sides[1])))
+			return to, nil, err
+		}
+	}
 	if both && vault.IsDatabase(rel) {
 		var ok bool
 		texts[0], texts[1], texts[2], ok = database.MergeTexts(texts[0], texts[1], texts[2])
@@ -884,6 +890,13 @@ func spellings(files map[string]object.TreeEntry) map[string]string {
 // one. They are for readers outside ArcMD: one that cannot be written stays as
 // it is, and does not keep the merge from being committed.
 func refreshTables(root string, repo *git.Repository, rels []string, changes []fileChange) {
+	var knownSpaces map[string]bool
+	if m, ok, err := ReadSpacesManifest(root); err == nil && ok && len(m.Spaces) > 0 {
+		knownSpaces = make(map[string]bool, len(m.Spaces))
+		for folder := range m.Spaces {
+			knownSpaces[folder] = true
+		}
+	}
 	for _, rel := range rels {
 		dst, err := resolveRepoPath(root, rel)
 		if err != nil {
@@ -893,7 +906,12 @@ func refreshTables(root string, repo *git.Repository, rels []string, changes []f
 		if err != nil || was.info == nil || !was.info.Mode().IsRegular() {
 			continue
 		}
-		text, err := database.RefreshSnapshot(root, rel, string(was.data), time.Now())
+		dbRoot, dbRel := root, rel
+		if prefix, subRel := databaseScopeOf(knownSpaces, rel, string(was.data)); prefix != "" {
+			dbRoot = filepath.Join(root, filepath.FromSlash(strings.TrimSuffix(prefix, "/")))
+			dbRel = subRel
+		}
+		text, err := database.RefreshSnapshot(dbRoot, dbRel, string(was.data), time.Now())
 		if err != nil || text == string(was.data) {
 			continue
 		}

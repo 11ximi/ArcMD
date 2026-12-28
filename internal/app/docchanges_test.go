@@ -1060,7 +1060,7 @@ func TestDatabaseOnAPageToReadIsUpToDate(t *testing.T) {
 	}
 	for name, change := range map[string]func(d *gitDemo){
 		"another program": func(d *gitDemo) {
-			store, err := database.Open(d.root, docDemoTasks, nil)
+			store, err := database.Open(d.spaceDir(), docDemoTasks, nil)
 			d.must(err)
 			add(d, store)
 			text, err := store.EncodeMarkdown(d.now)
@@ -1114,7 +1114,7 @@ func TestDatabaseOnAPageToReadComesBack(t *testing.T) {
 		if !shows() {
 			t.Fatal("setup: the database does not show")
 		}
-		d.must(os.Remove(filepath.Join(d.root, docDemoTasks)))
+		d.must(os.Remove(d.file(docDemoTasks)))
 		d.a.filesChanged(id, []mygo.FileEvent{{Op: mygo.FileRemove, Path: docDemoTasks}})
 		d.settle()
 		d.write(docDemoTasks, text)
@@ -1332,8 +1332,8 @@ func TestReviewShowsTheWhiteboardOfAVersion(t *testing.T) {
 	d.write("画图.md", text+"\n又一段。\n")
 	d.a.gitReview("画图.md", "")
 	shows(5)
-	d.must(os.Remove(filepath.Join(d.root, "画图.md")))
-	d.must(os.Remove(filepath.Join(d.root, "画.excalidraw.svg")))
+	d.must(os.Remove(d.file("画图.md")))
+	d.must(os.Remove(d.file("画.excalidraw.svg")))
 	d.a.refreshTree()
 	d.a.gitReview("画图.md", "")
 	shows(5)

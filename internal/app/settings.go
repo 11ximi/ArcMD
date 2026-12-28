@@ -712,6 +712,7 @@ func (a *App) setDefaultSpacesDir(dir string) {
 		}
 		a.prefs.SpacesDir = ""
 		a.savePrefs()
+		a.syncGitSpace()
 		return
 	}
 	clean, err := filepath.Abs(dir)
@@ -727,11 +728,13 @@ func (a *App) setDefaultSpacesDir(dir string) {
 		if a.prefs.SpacesDir != "" {
 			a.prefs.SpacesDir = ""
 			a.savePrefs()
+			a.syncGitSpace()
 		}
 		return
 	}
 	a.prefs.SpacesDir = clean
 	a.savePrefs()
+	a.syncGitSpace()
 }
 
 func (a *App) chooseDefaultSpacesDir() {

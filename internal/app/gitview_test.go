@@ -88,7 +88,7 @@ func (d *gitDemo) deleted() []trashbin.Item {
 }
 
 func (d *gitDemo) exists(rel string) bool {
-	_, err := os.Stat(filepath.Join(d.root, filepath.FromSlash(rel)))
+	_, err := os.Stat(d.file(rel))
 	return err == nil
 }
 
@@ -134,7 +134,7 @@ func TestGitEnableWithRemoteFirst(t *testing.T) {
 	d.a.refreshTree()
 	d.a.openGitPanel()
 	d.settle()
-	d.has("这个空间还没有开启 Git", "开启 Git", ".arcmd 和系统临时文件会自动忽略")
+	d.has("还没有开启 Git", "开启 Git", ".arcmd 和系统临时文件会自动忽略")
 	d.lacks("检查点", "改动", "main")
 
 	d.click("先设置远端…")
@@ -347,7 +347,7 @@ func TestGitPullTitlesItsMerge(t *testing.T) {
 func TestGitCommitCountsARenameOnce(t *testing.T) {
 	d := newGitDemo(t)
 	text := d.read(gitDemoMinutes)
-	d.must(os.Remove(filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes))))
+	d.must(os.Remove(d.file(gitDemoMinutes)))
 	d.write("改名后的纪要.md", text+"\n补一句。\n")
 	d.show()
 	commit := func(want string, files int) {
@@ -359,7 +359,7 @@ func TestGitCommitCountsARenameOnce(t *testing.T) {
 		}
 	}
 	commit("更新 1 个文件", 1)
-	d.must(os.Rename(filepath.Join(d.root, "改名后的纪要.md"), filepath.Join(d.root, "纪要.md")))
+	d.must(os.Rename(d.file("改名后的纪要.md"), d.file("纪要.md")))
 	d.add(gitDemoIdeas, "又一条想法。\n")
 	d.a.refreshGitPanel()
 	d.settle()
@@ -422,7 +422,7 @@ func TestGitFileMenu(t *testing.T) {
 	d.show()
 	d.menu(gitDemoIdeas)
 	d.press("复制路径")
-	if got := d.tt.Clipboard(); got != gitDemoIdeas {
+	if got := d.tt.Clipboard(); got != d.repoRel(gitDemoIdeas) {
 		t.Fatalf("expected the path, got %q", got)
 	}
 	d.has("已复制路径")
@@ -553,10 +553,10 @@ func TestGitDiscardKeepsWhatWasWritten(t *testing.T) {
 
 	t.Run("a document whose name has another case now", func(t *testing.T) {
 		d := setUp(t)
-		if _, err := os.Lstat(filepath.Join(d.root, "WELCOME.md")); err != nil {
+		if _, err := os.Lstat(d.file("WELCOME.md")); err != nil {
 			t.Skip("this disk tells them apart")
 		}
-		d.must(os.Rename(filepath.Join(d.root, "Welcome.md"), filepath.Join(d.root, "welcome.md")))
+		d.must(os.Rename(d.file("Welcome.md"), d.file("welcome.md")))
 		d.a.refreshGitPanel()
 		d.settle()
 		d.menu("Welcome.md")
@@ -609,10 +609,10 @@ func TestGitDiscardKeepsWhatWasWritten(t *testing.T) {
 		d.must(err)
 		idx, err := repo.Storer.Index()
 		d.must(err)
-		_, err = idx.Remove(gitDemoMinutes)
+		_, err = idx.Remove(d.repoRel(gitDemoMinutes))
 		d.must(err)
 		d.must(repo.Storer.SetIndex(idx))
-		d.write(".gitignore", gitDemoMinutes+"\n")
+		d.write(".gitignore", d.repoRel(gitDemoMinutes)+"\n")
 		d.show()
 		d.menu(gitDemoMinutes)
 		d.press("放弃改动…")
@@ -626,13 +626,13 @@ func TestGitDiscardKeepsWhatWasWritten(t *testing.T) {
 	})
 	t.Run("a file whose place a folder took", func(t *testing.T) {
 		d := newGitDemo(t)
-		full := filepath.Join(d.root, filepath.FromSlash(gitDemoMinutes))
+		full := d.file(gitDemoMinutes)
 		text := d.read(gitDemoMinutes)
 		d.must(os.Remove(full))
 		d.write(gitDemoMinutes+"/一.md", "# 一\n")
 		d.show()
 		d.a.gitDiscardFile(gitDemoMinutes)
-		if !d.soon("放弃「周会纪要」的改动失败。「" + gitDemoMinutes + "」在这里是文件夹，在那个版本里是文件。") {
+		if !d.soon("放弃「周会纪要」的改动失败。「" + d.repoRel(gitDemoMinutes) + "」在这里是文件夹，在那个版本里是文件。") {
 			t.Errorf("told %q", d.tt.Texts())
 		}
 		d.must(os.Remove(filepath.Join(full, "一.md")))
@@ -1340,7 +1340,7 @@ func TestGitPullStopsAtAnIgnoredFile(t *testing.T) {
 	d.show()
 	d.press("拉取")
 	settleGit(d.tt)
-	d.has("文件夹里已经有「Private/plan.md」，而且它不在任何提交里。请先给它改名或移走，免得被覆盖。")
+	d.has("文件夹里已经有「" + d.repoRel("Private/plan.md") + "」，而且它不在任何提交里。请先给它改名或移走，免得被覆盖。")
 	if got := d.read("Private/plan.md"); got != "mine\n" {
 		t.Fatalf("the ignored document is %q", got)
 	}
@@ -1392,12 +1392,13 @@ func TestGitMoreMenuAndCommands(t *testing.T) {
 		t.Fatal("expected the panel open with the caret in the message")
 	}
 
-	// A space without Git offers to enable it.
+	// An uninitialized Spaces folder offers to enable Git.
 	other := t.TempDir()
-	writeGitTestDoc(t, other, "b.md", "# B\n")
-	d.a.switchSpace(d.a.state.Add("别的空间", other).ID)
+	d.a.setDefaultSpacesDir(other)
+	writeGitTestDoc(t, filepath.Join(other, "别的空间"), "b.md", "# B\n")
+	d.a.switchSpace(d.a.state.Add("别的空间", filepath.Join(other, "别的空间")).ID)
 	settleGit(d.tt)
-	if all := names(); !slices.Contains(all, "Git：在这个空间开启 Git") || slices.Contains(all, "Git：推送") {
+	if all := names(); !slices.Contains(all, "Git：开启 Git") || slices.Contains(all, "Git：推送") {
 		t.Fatalf("expected the command to enable Git, got %v", all)
 	}
 }
@@ -1407,7 +1408,8 @@ func TestGitPanelTakesTheColorOfTheSpace(t *testing.T) {
 	d := newGitDemo(t)
 	d.changes(1)
 	work := d.a.state.ActiveSpace()
-	books := d.a.state.Add("读书笔记", t.TempDir())
+	books := d.a.state.Add("读书笔记", filepath.Join(d.root, "读书笔记"))
+	d.must(os.MkdirAll(books.Root, 0o755))
 	theme := space.NewTheme(0)
 	theme.Colors = []string{"#E0A86B"}
 	books.SetTheme(theme)
@@ -1424,7 +1426,7 @@ func TestGitPanelTakesTheColorOfTheSpace(t *testing.T) {
 	for _, to := range []struct {
 		sp     *space.Space
 		button string
-	}{{books, "开启 Git"}, {work, "提交"}} {
+	}{{books, "提交"}, {work, "提交"}} {
 		d.a.switchSpace(to.sp.ID)
 		d.settle()
 		came := shade(to.button)

@@ -48,11 +48,17 @@ func (m merged) numberApart(made func(rels []string) map[string]time.Time) (reco
 		return known
 	}
 	stays := func(rel string) bool { return m.conflicts[rel] != nil || slices.Contains(m.locked, rel) }
-	in := func(files map[string]object.TreeEntry) func(string) string {
-		return func(rel string) string { return text(files[rel]) }
-	}
 
 	renewed = map[string]bool{}
+	var knownSpaces map[string]bool
+	if manifestRaw := text(m.files[SpacesManifestFile]); manifestRaw != "" {
+		if manifest, decErr := DecodeSpacesManifest([]byte(manifestRaw)); decErr == nil && len(manifest.Spaces) > 0 {
+			knownSpaces = make(map[string]bool, len(manifest.Spaces))
+			for folder := range manifest.Spaces {
+				knownSpaces[folder] = true
+			}
+		}
+	}
 	var added []string // what either side gave a number to
 	for rel, e := range m.files {
 		if vault.IsMarkdown(rel) && !vault.IsDatabase(rel) && (e != m.base[rel] || m.conflicts[rel] != nil) {
@@ -64,45 +70,71 @@ func (m merged) numberApart(made func(rels []string) map[string]time.Time) (reco
 		if !vault.IsDatabase(rel) || len(added) < 2 {
 			continue
 		}
-		numbering, ok := database.NumberingOf(rel, text(m.files[rel]))
+		rawDB := text(m.files[rel])
+		prefix, subRel := databaseScopeOf(knownSpaces, rel, rawDB)
+		numbering, ok := database.NumberingOf(subRel, rawDB)
 		if !ok {
 			continue
 		}
-		ids := numbering.Shared(slices.DeleteFunc(slices.Clone(added), func(rel string) bool {
-			if !numbering.Has(rel) {
-				return true
+		inScoped := func(files map[string]object.TreeEntry) func(string) string {
+			return func(scopedRel string) string { return text(files[prefix+scopedRel]) }
+		}
+		var candidates []string
+		for _, recRel := range added {
+			scoped, hasPrefix := strings.CutPrefix(recRel, prefix)
+			if !hasPrefix || (prefix == "" && knownSpaces != nil && strings.Contains(recRel, "/") && knownSpaces[strings.SplitN(recRel, "/", 2)[0]]) {
+				continue
+			}
+			if !numbering.Has(scoped) {
+				continue
 			}
 			new := func(was map[string]object.TreeEntry) bool {
-				return numbering.Changed(text(was[rel]), text(m.files[rel]))
+				return numbering.Changed(text(was[recRel]), text(m.files[recRel]))
 			}
 			// The user may have taken a record back to the number it began with.
-			return !new(m.base) && (m.conflicts[rel] != nil || !new(m.mine) && !new(m.their))
-		}), in(m.files))
+			if !new(m.base) && (m.conflicts[recRel] != nil || !new(m.mine) && !new(m.their)) {
+				continue
+			}
+			candidates = append(candidates, scoped)
+		}
+		ids := numbering.Shared(candidates, inScoped(m.files))
 		if len(ids) == 0 {
 			continue
 		}
-		when := made(ids)
+		fullIDs := make([]string, len(ids))
+		for i, id := range ids {
+			fullIDs[i] = prefix + id
+		}
+		when := made(fullIDs)
 		slices.SortFunc(ids, func(a, b string) int {
-			if stays(a) != stays(b) {
-				if stays(a) {
+			fa, fb := prefix+a, prefix+b
+			if stays(fa) != stays(fb) {
+				if stays(fa) {
 					return -1
 				}
 				return 1
 			}
-			return cmp.Or(when[a].Compare(when[b]), strings.Compare(a, b))
+			return cmp.Or(when[fa].Compare(when[fb]), strings.Compare(fa, fb))
 		})
-		all := slices.DeleteFunc(slices.Collect(maps.Keys(m.files)), func(rel string) bool { return !numbering.Has(rel) })
-		for _, r := range numbering.Apart(ids, all, in(m.files), in(m.base), in(m.mine), in(m.their)) {
-			if stays(r.Path) {
+		var all []string
+		for fileRel := range m.files {
+			if scoped, hasPrefix := strings.CutPrefix(fileRel, prefix); hasPrefix && numbering.Has(scoped) {
+				all = append(all, scoped)
+			}
+		}
+		for _, r := range numbering.Apart(ids, all, inScoped(m.files), inScoped(m.base), inScoped(m.mine), inScoped(m.their)) {
+			fullPath := prefix + r.Path
+			if stays(fullPath) {
 				continue
 			}
-			e := m.files[r.Path]
+			e := m.files[fullPath]
 			hash, writeErr := writeBlob(m.repo, []byte(database.ApplyFrontmatter(text(e), func(fm *database.FrontmatterDoc) { r.Apply(fm) })))
 			if writeErr != nil {
 				return nil, nil, writeErr
 			}
 			e.Hash = hash
-			m.files[r.Path] = e
+			m.files[fullPath] = e
+			r.Path = fullPath
 			records = append(records, r)
 			renewed[rel] = true
 		}

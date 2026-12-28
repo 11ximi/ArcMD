@@ -197,7 +197,8 @@ func TestSyncThatBreaksOffNumbersRecordsApart(t *testing.T) {
 func (d *gitDemo) numbered() (other string, add func(root, title, who string, at time.Time)) {
 	d.t.Helper()
 	const file = "Tasks.db.md"
-	store := database.NewStore(d.root, file, database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder}))
+	_, _ = d.a.writeGitSpacesManifest()
+	store := database.NewStore(d.spaceRoot, file, database.NewDefault("Tasks", database.SourceConfig{Type: database.SourceFolder}))
 	d.must(store.AddProperty(database.Property{ID: "no", Key: "no", Name: "No", Type: database.PropUniqueID, UniqueID: &database.UniqueIDConfig{Prefix: "T", Next: 1}}))
 	text, err := store.EncodeMarkdown(d.now)
 	d.must(err)
@@ -206,23 +207,24 @@ func (d *gitDemo) numbered() (other string, add func(root, title, who string, at
 	d.push()
 	other = d.t.TempDir()
 	d.must(cloneInto(d.bare, other))
-	return other, func(root, title, who string, at time.Time) {
+	return other, func(repoDir, title, who string, at time.Time) {
 		d.t.Helper()
-		st, err := database.Open(root, file, nil)
+		spDir := filepath.Join(repoDir, "Personal")
+		st, err := database.Open(spDir, file, nil)
 		d.must(err)
 		_, err = st.CreateRecord(title, nil, "Text of "+title)
 		d.must(err)
 		text, err := st.EncodeMarkdown(at)
 		d.must(err)
-		writeGitTestDoc(d.t, root, file, text)
-		gitCommitAt(d.t, root, title, "", who, at)
+		writeGitTestDoc(d.t, spDir, file, text)
+		gitCommitAt(d.t, repoDir, title, "", who, at)
 	}
 }
 
 // numbers are the records of the space with their numbers.
 func (d *gitDemo) numbers() string {
 	files := map[string]string{}
-	for _, rel := range filesUnder(d.t, d.root) {
+	for _, rel := range filesUnder(d.t, d.spaceRoot) {
 		if strings.HasPrefix(rel, "Tasks/") {
 			files[rel] = d.read(rel)
 		}
@@ -260,11 +262,12 @@ func TestGitMergeNumbersRecordsApartAfterAConflict(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := newGitDemo(t)
 			other, add := d.numbered()
-			change := func(root, who, to string, at time.Time) {
-				text, err := vault.Read(root, "Tasks/Alpha.md")
+			change := func(repoDir, who, to string, at time.Time) {
+				spDir := filepath.Join(repoDir, "Personal")
+				text, err := vault.Read(spDir, "Tasks/Alpha.md")
 				d.must(err)
-				writeGitTestDoc(t, root, "Tasks/Alpha.md", strings.Replace(text, "Text of Alpha", to, 1))
-				gitCommitAt(t, root, to, "", who, at)
+				writeGitTestDoc(t, spDir, "Tasks/Alpha.md", strings.Replace(text, "Text of Alpha", to, 1))
+				gitCommitAt(t, repoDir, to, "", who, at)
 			}
 			add(other, "Beta", "周远", d.now.Add(time.Minute))     // T-1
 			add(d.root, "Alpha", "林夏", d.now.Add(2*time.Minute)) // T-1 too

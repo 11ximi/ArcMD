@@ -160,25 +160,25 @@ func TestGitPanelInitCommitAndAnimation(t *testing.T) {
 
 func TestGitPanelRewindAndDirtyGuard(t *testing.T) {
 	a, tt := newTestApp(t)
-	dir := root(a)
+	repoDir, dir := a.gitRoot(), root(a)
 	if err := vault.Write(dir, "doc.md", "v1\n"); err != nil {
 		t.Fatal(err)
 	}
-	if err := spacegit.Init(dir); err != nil {
+	if err := spacegit.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
-	tl0, err := spacegit.BuildTimeline(dir, 10)
+	tl0, err := spacegit.BuildTimeline(repoDir, 10)
 	if err != nil || len(tl0.Nodes) != 1 {
 		t.Fatalf("expected 1 node, got %+v err=%v", tl0, err)
 	}
 	firstHash := tl0.Nodes[0].Hash
 
 	writeGitTestDoc(t, dir, "doc.md", "v2\n")
-	if _, err := spacegit.CommitAll(dir, "Second step", "", "Alice", "a@e.com"); err != nil {
+	if _, err := spacegit.CommitAll(repoDir, "Second step", "", "Alice", "a@e.com"); err != nil {
 		t.Fatal(err)
 	}
 	writeGitTestDoc(t, dir, "doc.md", "v3\n")
-	if _, err := spacegit.CommitAll(dir, "Third step", "", "Alice", "a@e.com"); err != nil {
+	if _, err := spacegit.CommitAll(repoDir, "Third step", "", "Alice", "a@e.com"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -230,13 +230,13 @@ func TestGitPanelRewindAndDirtyGuard(t *testing.T) {
 func TestGitPanelRemoteConflictAndThreeWayMerge(t *testing.T) {
 	ctx := context.Background()
 	a, tt := newTestApp(t)
-	dir := root(a)
+	repoDir, dir := a.gitRoot(), root(a)
 	writeGitTestDoc(t, dir, "shared.md", "alpha\nbeta\ngamma\n")
-	if err := spacegit.Init(dir); err != nil {
+	if err := spacegit.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
-	other := gitRemotePair(t, dir)
-	writeGitTestDoc(t, other, "shared.md", "REMOTE-CHANGE\nbeta\ngamma\n")
+	other := gitRemotePair(t, repoDir)
+	writeGitTestDoc(t, other, "Personal/shared.md", "REMOTE-CHANGE\nbeta\ngamma\n")
 	if _, err := spacegit.CommitAll(other, "Remote edits line 1", "", "Lena", "lena@example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestGitPanelRemoteConflictAndThreeWayMerge(t *testing.T) {
 	}
 
 	writeGitTestDoc(t, dir, "shared.md", "LOCAL-CHANGE\nbeta\ngamma\n")
-	if _, err := spacegit.CommitAll(dir, "Local edits line 1", "", "You", "you@example.com"); err != nil {
+	if _, err := spacegit.CommitAll(repoDir, "Local edits line 1", "", "You", "you@example.com"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -308,12 +308,12 @@ func TestGitPanelRemoteConflictAndThreeWayMerge(t *testing.T) {
 
 func TestGitPanelClosedSummaryAndSpaceSwitch(t *testing.T) {
 	a, tt := newTestApp(t)
-	dirA := root(a)
+	repoDir, dirA := a.gitRoot(), root(a)
 	writeGitTestDoc(t, dirA, "a.md", "# A\n")
-	if err := spacegit.Init(dirA); err != nil {
+	if err := spacegit.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := spacegit.CreateBranch(dirA, "feature-a"); err != nil {
+	if err := spacegit.CreateBranch(repoDir, "feature-a"); err != nil {
 		t.Fatal(err)
 	}
 	writeGitTestDoc(t, dirA, "a.md", "# A modified\n")
@@ -335,25 +335,27 @@ func TestGitPanelClosedSummaryAndSpaceSwitch(t *testing.T) {
 		t.Fatalf("expected the toolbar's button to count the change, got %+v, texts=%v", got, tt.Texts())
 	}
 
-	// A space without Git takes all of that away.
-	dirB := t.TempDir()
+	// Switching to another Space keeps the global Git summary and badge intact.
+	dirB := filepath.Join(repoDir, "Work")
 	writeGitTestDoc(t, dirB, "b.md", "# B\n")
 	spB := a.state.Add("Work", dirB)
 	a.switchSpace(spB.ID)
+	a.onGitSpaceChanged(spB.ID)
+	tt.Advance(220 * time.Millisecond)
 	tt.Frame()
-	if a.gitPanel.snap.IsRepo || a.gitPanel.snap.Branch != "" || len(a.gitPanel.snap.Changes) != 0 {
-		t.Fatalf("expected Space A git state cleared after switching to non-repo Space B, got %+v", a.gitPanel.snap)
+	if !a.gitPanel.snap.IsRepo || a.gitPanel.snap.Branch != "feature-a" || len(a.gitPanel.snap.Changes) != 2 {
+		t.Fatalf("expected global Git state across both spaces (2 changes), got %+v", a.gitPanel.snap)
 	}
-	if got := a.gitBadge(); got != (gitBadge{}) {
-		t.Fatalf("expected no badge in Space B, got %+v", got)
+	if got := a.gitBadge(); got != (gitBadge{gitBadgeChanges, 2}) {
+		t.Fatalf("expected global badge=2 in Space B, got %+v", got)
 	}
 }
 
 func TestGitPanelComposerFocusStableAndRemotePrompt(t *testing.T) {
 	a, tt := newTestApp(t)
-	dir := root(a)
+	repoDir, dir := a.gitRoot(), root(a)
 	writeGitTestDoc(t, dir, "note.md", "# Note\n")
-	if err := spacegit.Init(dir); err != nil {
+	if err := spacegit.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
 	writeGitTestDoc(t, dir, "note.md", "# Note\nedited\n")
@@ -397,7 +399,7 @@ func TestGitPanelComposerFocusStableAndRemotePrompt(t *testing.T) {
 func TestGitPanelMultiConflictSequenceAbortAndBinary(t *testing.T) {
 	ctx := context.Background()
 	a, tt := newTestApp(t)
-	dir := root(a)
+	repoDir, dir := a.gitRoot(), root(a)
 	binBase := "\x89PNG\r\n\x1a\n\x00BASE"
 	binRem := "\x89PNG\r\n\x1a\n\x00REMOTE"
 	binLoc := "\x89PNG\r\n\x1a\n\x00LOCAL"
@@ -405,14 +407,14 @@ func TestGitPanelMultiConflictSequenceAbortAndBinary(t *testing.T) {
 	writeGitTestDoc(t, dir, "first.md", "one\n")
 	writeGitTestDoc(t, dir, "second.md", "two\n")
 	writeGitTestDoc(t, dir, "img.png", binBase)
-	if err := spacegit.Init(dir); err != nil {
+	if err := spacegit.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
-	other := gitRemotePair(t, dir)
-	writeGitTestDoc(t, other, "first.md", "REMOTE-1\n")
-	writeGitTestDoc(t, other, "second.md", "REMOTE-2\n")
-	writeGitTestDoc(t, other, "img.png", binRem)
-	writeGitTestDoc(t, other, "extra.md", "remote extra\n")
+	other := gitRemotePair(t, repoDir)
+	writeGitTestDoc(t, other, "Personal/first.md", "REMOTE-1\n")
+	writeGitTestDoc(t, other, "Personal/second.md", "REMOTE-2\n")
+	writeGitTestDoc(t, other, "Personal/img.png", binRem)
+	writeGitTestDoc(t, other, "Personal/extra.md", "remote extra\n")
 	if _, err := spacegit.CommitAll(other, "Remote multi", "", "Lena", "l@e.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +425,7 @@ func TestGitPanelMultiConflictSequenceAbortAndBinary(t *testing.T) {
 	writeGitTestDoc(t, dir, "first.md", "LOCAL-1\n")
 	writeGitTestDoc(t, dir, "second.md", "LOCAL-2\n")
 	writeGitTestDoc(t, dir, "img.png", binLoc)
-	if _, err := spacegit.CommitAll(dir, "Local multi", "", "You", "y@e.com"); err != nil {
+	if _, err := spacegit.CommitAll(repoDir, "Local multi", "", "You", "y@e.com"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -506,9 +508,9 @@ func TestGitPanelMultiConflictSequenceAbortAndBinary(t *testing.T) {
 
 func TestGitPanelDiscardBranchAndFoldedTopBar(t *testing.T) {
 	a, tt := newTestApp(t)
-	dir := root(a)
+	repoDir, dir := a.gitRoot(), root(a)
 	writeGitTestDoc(t, dir, "doc.md", "clean\n")
-	if err := spacegit.Init(dir); err != nil {
+	if err := spacegit.Init(repoDir); err != nil {
 		t.Fatal(err)
 	}
 	writeGitTestDoc(t, dir, "doc.md", "dirty edit\n")

@@ -26,13 +26,14 @@ import (
 // branch left behind, commits that are not pushed, and changes. The time of
 // day is fixed, and the remote is an empty repository on this machine.
 type gitDemo struct {
-	t    *testing.T
-	a    *App
-	tt   *ui.Tester
-	root string
-	home string // of a user who has set nothing for Git
-	bare string
-	now  time.Time
+	t         *testing.T
+	a         *App
+	tt        *ui.Tester
+	root      string // global Git repository root (a.gitRoot())
+	spaceRoot string // Personal Space root (root(a))
+	home      string // of a user who has set nothing for Git
+	bare      string
+	now       time.Time
 }
 
 const (
@@ -102,7 +103,7 @@ var gitDemoMinutesV2 = `# 周会纪要
 func newGitSpace(t *testing.T) *gitDemo {
 	t.Helper()
 	a, tt := newTestApp(t)
-	d := &gitDemo{t: t, a: a, tt: tt, root: root(a), home: t.TempDir(), now: time.Date(2026, 10, 15, 14, 5, 0, 0, time.Local)}
+	d := &gitDemo{t: t, a: a, tt: tt, root: a.gitRoot(), spaceRoot: root(a), home: t.TempDir(), now: time.Date(2026, 10, 15, 14, 5, 0, 0, time.Local)}
 	t.Setenv("HOME", d.home)
 	t.Setenv("USERPROFILE", d.home)
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -224,11 +225,34 @@ func (d *gitDemo) must(err error) {
 	}
 }
 
-func (d *gitDemo) write(rel, text string) { writeGitTestDoc(d.t, d.root, rel, text) }
+func (d *gitDemo) repoRel(rel string) string {
+	clean := filepath.ToSlash(rel)
+	if clean == ".git" || strings.HasPrefix(clean, ".git/") || clean == ".gitignore" || clean == ".gitattributes" ||
+		clean == spacegit.SpacesManifestFile || strings.HasPrefix(clean, "Personal/") {
+		return clean
+	}
+	if d.spaceRoot != "" && d.spaceRoot != d.root {
+		return "Personal/" + clean
+	}
+	return clean
+}
+
+func (d *gitDemo) spaceDir() string {
+	if d.spaceRoot != "" {
+		return d.spaceRoot
+	}
+	return d.root
+}
+
+func (d *gitDemo) file(rel string) string {
+	return filepath.Join(d.root, filepath.FromSlash(d.repoRel(rel)))
+}
+
+func (d *gitDemo) write(rel, text string) { writeGitTestDoc(d.t, d.root, d.repoRel(rel), text) }
 
 func (d *gitDemo) read(rel string) string {
 	d.t.Helper()
-	b, err := os.ReadFile(filepath.Join(d.root, filepath.FromSlash(rel)))
+	b, err := os.ReadFile(d.file(rel))
 	d.must(err)
 	return string(b)
 }
@@ -282,10 +306,10 @@ func (d *gitDemo) changes(n int) {
 		at[gitDemoCheck] = time.Date(2026, 10, 15, 9, 40, 0, 0, time.Local)
 	}
 	if n > 3 {
-		d.must(os.Remove(filepath.Join(d.root, gitDemoOld)))
+		d.must(os.Remove(d.file(gitDemoOld)))
 	}
 	for rel, when := range at {
-		d.must(os.Chtimes(filepath.Join(d.root, filepath.FromSlash(rel)), when, when))
+		d.must(os.Chtimes(d.file(rel), when, when))
 	}
 }
 
@@ -296,9 +320,9 @@ func (d *gitDemo) theirs() {
 	dir := d.t.TempDir()
 	_, err := git.PlainClone(dir, false, &git.CloneOptions{URL: d.bare})
 	d.must(err)
-	write := func(rel, text string) { writeGitTestDoc(d.t, dir, rel, text) }
+	write := func(rel, text string) { writeGitTestDoc(d.t, dir, d.repoRel(rel), text) }
 	read := func(rel string) string {
-		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(d.repoRel(rel))))
 		d.must(err)
 		return string(b)
 	}
@@ -319,8 +343,9 @@ func (d *gitDemo) someone(rel, text, title string) {
 	dir := d.t.TempDir()
 	_, err := git.PlainClone(dir, false, &git.CloneOptions{URL: d.bare})
 	d.must(err)
-	b, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
-	writeGitTestDoc(d.t, dir, rel, string(b)+text)
+	repoRel := d.repoRel(rel)
+	b, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(repoRel)))
+	writeGitTestDoc(d.t, dir, repoRel, string(b)+text)
 	gitCommitAt(d.t, dir, title, "", "周远", time.Date(2026, 10, 15, 11, 20, 0, 0, time.Local))
 	_, err = spacegit.Push(context.Background(), dir, spacegit.RemoteConfig{Name: "origin"})
 	d.must(err)
@@ -390,7 +415,7 @@ func (d *gitDemo) many() {
 	for i, name := range []string{"季度目标", "用户访谈 1", "用户访谈 2", "用户访谈 3", "竞品记录", "定价说明", "发布会流程", "常见问题", "内测名单", "视频脚本", "官网文案", "客服回复", "快捷键说明", "更新日志"} {
 		d.write(name+".md", gitLines(name, 3+i%7))
 		at := time.Date(2026, 10, 15, 9, 39-i, 0, 0, time.Local)
-		d.must(os.Chtimes(filepath.Join(d.root, name+".md"), at, at))
+		d.must(os.Chtimes(d.file(name+".md"), at, at))
 	}
 }
 

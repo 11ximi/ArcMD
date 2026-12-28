@@ -87,8 +87,8 @@ var mergeShots = []mergeShot{
 	{"disk", newDiskDemo, nil},
 	{"disk-taken", newDiskDemo, func(d *gitDemo) { d.tap("用磁盘上的版本") }},
 	{"disk-no-copy", newDiskDemo, func(d *gitDemo) {
-		d.must(os.RemoveAll(filepath.Join(d.root, ".arcmd")))
-		d.must(os.WriteFile(filepath.Join(d.root, ".arcmd"), nil, 0o600))
+		d.must(os.RemoveAll(d.file(".arcmd")))
+		d.must(os.WriteFile(d.file(".arcmd"), nil, 0o600))
 		d.tap("用磁盘上的版本")
 	}},
 	{"each", newDiskDemo, func(d *gitDemo) { d.tap("逐处选择") }},
@@ -162,7 +162,7 @@ func (d *gitDemo) writtenAt(rel, text string, hour, minute int) {
 	d.t.Helper()
 	d.write(rel, text)
 	when := time.Date(2026, 10, 15, hour, minute, 0, 0, time.Local)
-	d.must(os.Chtimes(filepath.Join(d.root, filepath.FromSlash(rel)), when, when))
+	d.must(os.Chtimes(d.file(rel), when, when))
 }
 
 // newSyncDemo is a space of which the sync left a conflict about rel. sides

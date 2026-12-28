@@ -237,7 +237,7 @@ func newDocDemo(t *testing.T) *gitDemo {
 		d.write(gitDemoRoadmap, docDemoRoadmapOld)
 		d.write(gitDemoOld, docDemoDraft)
 		d.write(docDemoKinds, docDemoKindsOld)
-		tasks := docDemoTables(t, d.root)
+		tasks := docDemoTables(t, d.spaceDir())
 		d.write("assets/首页截图.png", string(docDemoPicture(t, false)))
 		d.write(gitDemoPicture, string(docDemoPicture(t, false)))
 		d.commit("准备十月的文档", "", "林夏", time.Date(2026, 10, 14, 15, 0, 0, 0, time.Local))
@@ -246,7 +246,7 @@ func newDocDemo(t *testing.T) *gitDemo {
 
 		d.write(gitDemoMinutes, docDemoMinutesNew)
 		d.write(gitDemoCheck, docDemoCheck)
-		d.must(os.Remove(filepath.Join(d.root, gitDemoOld)))
+		d.must(os.Remove(d.file(gitDemoOld)))
 		d.write(docDemoKinds, docDemoKindsNew)
 		d.write(docDemoTasks, tasks)
 		d.write("assets/首页截图-新.png", string(docDemoPicture(t, true)))

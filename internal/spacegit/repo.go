@@ -470,13 +470,8 @@ func isIgnoredPath(rel string) bool {
 	s := filepath.ToSlash(rel)
 	s = strings.TrimPrefix(s, "./")
 	s = strings.TrimPrefix(s, "/")
-	if s == ".git" || strings.HasPrefix(s, ".git/") ||
-		s == ".arcmd" || strings.HasPrefix(s, ".arcmd/") {
-		return true
-	}
-	parts := strings.Split(s, "/")
-	for _, p := range parts {
-		if p == ".DS_Store" {
+	for p := range strings.SplitSeq(s, "/") {
+		if p == ".git" || p == ".arcmd" || p == ".DS_Store" {
 			return true
 		}
 	}

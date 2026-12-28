@@ -38,7 +38,7 @@ internal/tex/         公式排版：TeX 子集 → 盒子与绘制操作，由�
 internal/mermaid/     原生 Mermaid 排版：flowchart/graph、sequenceDiagram、stateDiagram、timeline 与 erDiagram → 矢量图形与路径原语（不依赖 UI）
 internal/history/     版本历史：空间内 .arcmd/history 的快照、命名里程碑、合并、上限与字素级行内差异（不依赖 UI）
 internal/merge/       Git 统一差异分块（含折叠上下文与行内字素高亮）与三路合并：`Places` 把每处冲突扩大到完整的段落、表格或代码块，YAML Frontmatter 逐个属性合并，两边各加的同名脚注分开编号；先按标题配对小节再逐行比较，复制出来的小节不会拿走原来那一节的改动（不依赖 UI）
-internal/spacegit/    空间的 Git 仓库：状态、提交、分支与时间线、拉取推送和登录、等待决定的合并（`.git/arcmd-merge.json`）、动态记录（`.git/arcmd-activity.json`）；同一个仓库的操作依次执行（不依赖 UI）
+internal/spacegit/    全局多空间单 Git 仓库（默认位于主空间目录）：状态、提交、分支与时间线、拉取推送和登录、`.arcmd-spaces.json` 跨设备空间元数据清单与三路结构化合并、等待决定的合并（`.git/arcmd-merge.json`）、动态记录（`.git/arcmd-activity.json`）；同一个仓库的操作依次执行（不依赖 UI）
 internal/trashbin/    「最近删除」：删除前的副本、恢复（不覆盖、重名编号）、30 天过期（不依赖 UI）
 internal/prefs/       prefs.json：自动保存、打字机滚动、专注淡化、代码块换行、文档小地图、侧边栏宽度、自定义快捷键（不依赖 UI）
 internal/pdf/         纯 Go 矢量 PDF 写出（Type 3 字形子集 + `/Outlines` 书签 + `/Link` 注释 + JPEG 图像嵌入）（不依赖 UI）
