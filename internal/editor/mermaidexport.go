@@ -70,7 +70,7 @@ func (e *Editor) mermaidExportMenu(surface ui.Element, id string) {
 		return
 	}
 	at := mermaidExportButton(*e.indexedDecoration(idx))
-	bounds := surface.Bounds()
+	bounds := e.surfaceBounds(surface)
 	themedOverlay(func() {
 		open := ui.NewSignal(true)
 		parts := ui.MenuBase(open)
