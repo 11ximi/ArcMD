@@ -2,6 +2,8 @@ package i18n
 
 // en translates the interface's messages into English, by their Chinese.
 var en = map[string]string{
+	"随机表情": "Random emoji",
+	"最近使用": "Recent",
 	"未获取到网页标题，可编辑链接文字": "No page title found. You can edit the link text.",
 	"复制链接地址":        "Copy link address",
 	"已复制链接地址":       "Link address copied",
@@ -367,7 +369,9 @@ var en = map[string]string{
 	"使用图片…":    "Use Image…",
 	"使用磁盘上的版本": "Use Version on Disk",
 	"使用磁盘上的版本（放弃我的修改）": "Use Version on Disk (Discard My Changes)",
-	"使用颜色图标":                 "Use color icon",
+	"默认图标":                   "Default icon",
+	"恢复当前颜色的默认图标":            "Restore the default icon for the current color",
+	"恢复默认图标":                 "Restore default icon",
 	"例如 1500":                "e.g. 1500",
 	"保存 %s 失败。%v":            "Couldn't save %s. %v",
 	"保存位置":                   "Save Position",

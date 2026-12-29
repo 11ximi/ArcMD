@@ -4,6 +4,8 @@ package i18n
 // written in Taiwan, by their Simplified Chinese. A message missing
 // here shows in Simplified Chinese.
 var zhHant = map[string]string{
+	"随机表情": "隨機表情",
+	"最近使用": "最近使用",
 	"未获取到网页标题，可编辑链接文字": "無法取得網頁標題，可編輯連結文字",
 	"复制链接地址":        "複製連結網址",
 	"已复制链接地址":       "已複製連結網址",
@@ -508,7 +510,9 @@ var zhHant = map[string]string{
 	"使用磁盘上的版本（放弃我的修改）":        "使用磁碟上的版本（放棄我的修改）",
 	"使用自定义语言：":                "使用自訂語言：",
 	"使用自定义语言：%s":              "使用自訂語言：%s",
-	"使用颜色图标":                  "使用顏色圖示",
+	"默认图标":                    "預設圖示",
+	"恢复当前颜色的默认图标":             "還原目前顏色的預設圖示",
+	"恢复默认图标":                  "還原預設圖示",
 	"例如 Bearer xxx；保存在本机凭据目录": "例如 Bearer xxx；儲存在本機憑證目錄",
 	"例如 Cloudflare R2 自定义域名 https://img.example.com；留空则使用 S3 访问地址。": "例如 Cloudflare R2 自訂網域 https://img.example.com；留空則使用 S3 存取網址。",
 	"侧边栏行高":       "側邊欄行高",
