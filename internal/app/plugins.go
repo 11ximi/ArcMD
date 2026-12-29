@@ -3858,7 +3858,7 @@ func (a *App) confirmCloudBinding(bc *bindConfirmState, removeStarter bool) {
 		return
 	}
 	if removeStarter {
-		if err := a.trashItem(filepath.Join(sp.Root, bc.starterOnly)); err != nil {
+		if err := a.trashPluginFile(sp.ID, sp.Name, sp.Root, bc.starterOnly); err != nil {
 			undo()
 			a.notify("无法移除引导页。%v", err)
 			return
