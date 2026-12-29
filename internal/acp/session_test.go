@@ -105,10 +105,10 @@ func TestACPReviewConcurrentPermissions(t *testing.T) {
 // Only a stub read tool is registered. No actual documents are accessed.
 func TestACPReviewToolLifetime(t *testing.T) {
 	exe, args := testFakeBinary(t)
-	mgr := NewManager()
-	defer mgr.CloseAll()
 	for _, scenario := range []string{"ordinary", "block-until-cancel"} {
 		t.Run(scenario, func(t *testing.T) {
+			mgr := NewManager()
+			defer mgr.CloseAll()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			cfg := RunConfig{SpaceID: "one", ConversationID: scenario, Cwd: t.TempDir(), PresetID: PresetCustom, Command: exe, Args: args,
