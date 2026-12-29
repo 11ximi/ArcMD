@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +33,8 @@ func seedDeskRemakeSpace(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	a, tt := newTestApp(t)
 	dir := root(a)
-	for _, f := range [][2]string{
+	base := time.Now().Add(-10 * time.Minute)
+	for i, f := range [][2]string{
 		{"Welcome.md", "# Welcome\n\nHome note.\n"},
 		{"Projects/Alpha.md", "# Alpha\n\nFirst project doc.\n"},
 		{"Projects/Beta.md", "# Beta\n\nSecond project doc.\n"},
@@ -40,6 +43,10 @@ func seedDeskRemakeSpace(t *testing.T) (*App, *ui.Tester) {
 		{"Archive/Old.md", "# Old\n\nArchived.\n"},
 	} {
 		writeGitTestDoc(t, dir, f[0], f[1])
+		ts := base.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(filepath.Join(dir, filepath.FromSlash(f[0])), ts, ts); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := spacegit.Init(a.gitRoot()); err != nil {
 		t.Fatal(err)
