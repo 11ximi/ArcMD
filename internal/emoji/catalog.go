@@ -9,7 +9,8 @@ import (
 
 // zh.tsv contains the glyph, Simplified and Traditional names and deduplicated
 // keywords from Unicode CLDR 47 common/{annotations,annotationsDerived}/zh{,_Hant}.xml.
-// Variation selectors are ignored when joining to Groups. See UNICODE-LICENSE.txt.
+// Entries in zh.tsv are matched against Groups with variation selectors
+// normalized when generated. See UNICODE-LICENSE.txt.
 //
 //go:embed zh.tsv
 var annotations string
@@ -44,7 +45,7 @@ var All = sync.OnceValue(func() []Entry {
 			if f := names[glyph]; f != nil {
 				e.Simplified, e.Traditional, e.keywords = f[1], f[2], f[3]
 			}
-			e.keywords = strings.Join([]string{name, e.Simplified, e.Traditional, e.keywords, hints[glyph]}, " ")
+			e.keywords = strings.ToLower(strings.Join([]string{name, e.Simplified, e.Traditional, e.keywords, hints[glyph]}, " "))
 			all = append(all, e)
 		}
 	}
@@ -59,7 +60,7 @@ func Search(query string) []*Entry {
 	all := All()
 	for i := range all {
 		e := &all[i]
-		if e.Glyph == q || strings.TrimSuffix(e.Glyph, "️") == q || e.English == q || e.Simplified == q || e.Traditional == q {
+		if e.Glyph == q || strings.TrimSuffix(e.Glyph, "️") == q || strings.EqualFold(e.English, q) || e.Simplified == q || e.Traditional == q {
 			exact = append(exact, e)
 			continue
 		}

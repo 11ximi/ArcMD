@@ -65,8 +65,13 @@ func emojiSections(recent []string, cols int) ([]emojiRow, []int) {
 		byGlyph[e.Glyph] = e
 		groups[e.Group+1] = append(groups[e.Group+1], e)
 	}
+	seen := make(map[string]bool, len(recent))
 	for _, g := range recent {
+		if seen[g] {
+			continue
+		}
 		if e := byGlyph[g]; e != nil {
+			seen[g] = true
 			groups[0] = append(groups[0], e)
 		}
 	}
@@ -133,9 +138,13 @@ func (e *Editor) calloutPicker(anchor ui.Rect, windowW, windowH float32) {
 			// The preview already showed the final color.
 			delete(e.motion.callouts, id)
 			if remember && opts.SaveRecentEmoji != nil {
+				latest := recent
+				if opts.RecentEmoji != nil {
+					latest = opts.RecentEmoji()
+				}
 				items := []string{glyph}
-				for _, v := range recent {
-					if v != glyph && len(items) < 10 {
+				for _, v := range latest {
+					if v != glyph && !slices.Contains(items, v) && len(items) < 10 {
 						items = append(items, v)
 					}
 				}
@@ -318,45 +327,76 @@ func (state emojiPickerState) view(pal glassMenuPalette, recent []string, cols i
 			return false
 		}
 		cur := selected.Peek()
-		delta := 0
+		items := rows.Peek()
+		next := -1
 		switch k.Key {
 		case ui.KeyEscape:
 			finish(false)
 			return true
-		case ui.KeyDown:
-			delta = cols
-		case ui.KeyUp:
-			delta = -cols
+		case ui.KeyDown, ui.KeyUp:
+			step := 1
+			if k.Key == ui.KeyUp {
+				step = -1
+			}
+			if cur < 0 {
+				if step > 0 {
+					first, _ := list.Visible()
+					for r := max(0, first); r < len(items); r++ {
+						if items[r].title == "" && items[r].cells[0] != nil {
+							next = r * cols
+							break
+						}
+					}
+				} else {
+					for r := len(items) - 1; r >= 0; r-- {
+						if items[r].title == "" && items[r].cells[0] != nil {
+							c := cols - 1
+							for c > 0 && items[r].cells[c] == nil {
+								c--
+							}
+							next = r*cols + c
+							break
+						}
+					}
+				}
+			} else {
+				row, col := cur/cols, cur%cols
+				for r := row + step; r >= 0 && r < len(items); r += step {
+					if items[r].title != "" || items[r].cells[0] == nil {
+						continue
+					}
+					c := min(col, cols-1)
+					for c > 0 && items[r].cells[c] == nil {
+						c--
+					}
+					next = r*cols + c
+					break
+				}
+			}
 		case ui.KeyLeft, ui.KeyRight:
 			if cur < 0 {
 				return false
 			}
-			delta = 1
+			delta := 1
 			if k.Key == ui.KeyLeft {
 				delta = -1
+			}
+			for n := cur + delta; n >= 0 && n < len(items)*cols; n += delta {
+				if items[n/cols].cells[n%cols] != nil {
+					next = n
+					break
+				}
 			}
 		default:
 			return false
 		}
-		items := rows.Peek()
-		if cur < 0 {
-			first, _ := list.Visible()
-			cur = first*cols - delta
-			if delta < 0 {
-				cur = len(items) * cols
-				delta = -1
+		if next >= 0 {
+			selected.Set(next)
+			header := float32(0)
+			if items[next/cols].section != 0 {
+				header = emojiHeaderH
 			}
-		}
-		for n := cur + delta; n >= 0 && n < len(items)*cols; n += delta {
-			if items[n/cols].cells[n%cols] != nil {
-				selected.Set(n)
-				header := float32(0)
-				if items[n/cols].section != 0 {
-					header = emojiHeaderH
-				}
-				list.Reveal(n/cols, -header, emojiRowH+header)
-				break
-			}
+			list.Reveal(next/cols, -header, emojiRowH+header)
 		}
 		return true
 	})

@@ -10,7 +10,11 @@ func TestCatalog(t *testing.T) {
 		}
 		seen[e.Glyph] = true
 	}
-	for q, want := range map[string]string{"火箭": "🚀", "ROCKET": "🚀", "燈泡": "💡", "目标": "🎯", "🚀": "🚀", "⚠": "⚠️", "👩‍🚀": "👩‍🚀"} {
+	for q, want := range map[string]string{
+		"火箭": "🚀", "ROCKET": "🚀", "燈泡": "💡", "目标": "🎯",
+		"🚀": "🚀", "⚠": "⚠️", "👩‍🚀": "👩‍🚀",
+		"ok hand": "👌", "OK HAND": "👌", "zzz": "💤", "ZZZ": "💤", "t-rex": "🦖", "santa": "🎅",
+	} {
 		matches := Search(q)
 		if len(matches) == 0 || matches[0].Glyph != want {
 			t.Errorf("search %s: %v", q, matches)

@@ -4471,10 +4471,13 @@ func (e *Editor) hoverControl(x, y float32, clicks int, mods ui.Modifiers) bool 
 	for i := range e.decorationSpace.between(y-28, y+28) {
 		d := *e.indexedDecoration(i)
 		switch {
-		case d.kind == "callout" && d.id != "" && in(e.calloutIconBox(d)):
+		case !e.ReadOnly && d.kind == "callout" && d.id != "" && in(e.calloutIconBox(d)):
+			if e.colorOpen && e.colorID == d.id {
+				e.colorOpen = false
+				return true
+			}
 			e.colorPicker = newEmojiPickerState(d.tone, d.label)
-			e.colorOpen = !(e.colorOpen && e.colorID == d.id)
-			e.colorID, e.colorAt = d.id, e.calloutIconBox(d)
+			e.colorOpen, e.colorID, e.colorAt = true, d.id, e.calloutIconBox(d)
 			return true
 		case d.kind == "code" && d.id != "" && e.handleCodeCardPointer(d, x, y, clicks):
 			return true

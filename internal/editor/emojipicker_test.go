@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/emoji"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -361,5 +362,108 @@ func TestCalloutEmojiPickerBlocksEditorPointer(t *testing.T) {
 	tt.MoveTo(outside)
 	if !e.pointerInside || e.hoverID == "" {
 		t.Fatal("picker blocked hover outside panel")
+	}
+}
+
+func TestCalloutEmojiKeyboardShortRows(t *testing.T) {
+	// Find a query whose result count gives a partial last row (at least 2 rows).
+	query := "ok hand"
+	for _, cand := range []string{"rocket", "heart", "star", "火箭", "心"} {
+		m := emoji.Search(cand)
+		if len(m) > 10 && len(m)%10 != 0 {
+			query = cand
+			break
+		}
+	}
+	matches := emoji.Search(query)
+	if len(matches) <= 10 || len(matches)%10 == 0 {
+		t.Fatalf("expected partial last row for %q, got %d", query, len(matches))
+	}
+	lastRow := (len(matches) - 1) / 10
+	lastCol := (len(matches) - 1) % 10
+	targetCol := lastCol + 1
+
+	e, tt := newTester("> [!TIP]\n> Keyboard short rows.")
+	recent := []string{"🚀", "💡", "🚀"}
+	changeOptions(e, func(o *Options) {
+		o.RecentEmoji = func() []string { return recent }
+		o.SaveRecentEmoji = func(v []string) { recent = v }
+	})
+	e.OpenColorPicker(e.Doc.Blocks[0].ID)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+
+	// Search results: move to penultimate row at a column past the last row's end, then KeyDown.
+	tt.Type(query)
+	tt.Frame()
+	for range lastRow - 1 {
+		tt.Key(0, ui.KeyDown)
+	}
+	for range targetCol {
+		tt.Key(0, ui.KeyRight)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	want := matches[len(matches)-1].Glyph
+	if e.Doc.Blocks[0].Emoji != want {
+		t.Fatalf("KeyDown into short row picked %q, want %q (matches=%d, targetCol=%d)", e.Doc.Blocks[0].Emoji, want, len(matches), targetCol)
+	}
+
+	// Category browsing: recent has duplicates deduped to 2 items [🚀, 💡].
+	// Move into the first smileys row, shift right past col 1, then KeyUp back into recent.
+	recent = []string{"🚀", "💡", "🚀"}
+	e.OpenColorPicker(e.Doc.Blocks[0].ID)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Key(0, ui.KeyDown) // recent row, col 0
+	tt.Key(0, ui.KeyDown) // smileys first row, col 0
+	for range 4 {
+		tt.Key(0, ui.KeyRight)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Key(0, ui.KeyEnter)
+	if e.Doc.Blocks[0].Emoji != "💡" {
+		t.Fatalf("KeyUp into short recent row picked %q, want %q", e.Doc.Blocks[0].Emoji, "💡")
+	}
+	if len(recent) != 2 || recent[0] != "💡" || recent[1] != "🚀" {
+		t.Fatalf("recent not deduplicated/updated properly: %v", recent)
+	}
+}
+
+func TestCalloutEmojiToggleAndReadOnly(t *testing.T) {
+	e, tt := newTester("> [!TIP]\n> Toggle and read-only.")
+	id := e.Doc.Blocks[0].ID
+	iconBox := func() ui.Point {
+		t.Helper()
+		for _, d := range e.decorations {
+			if d.kind == "callout" && d.id == id {
+				r := e.calloutIconBox(d)
+				return ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+			}
+		}
+		t.Fatal("callout decoration missing")
+		return ui.Point{}
+	}
+	e.OpenColorPicker(id)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	if err := tt.Click("图标：🎯"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !e.colorOpen || e.Doc.Blocks[0].Emoji != "" {
+		t.Fatal("expected preview before second icon click")
+	}
+	tt.ClickAt(iconBox())
+	tt.Frame()
+	if e.colorOpen || e.Doc.Blocks[0].Emoji != "🎯" || e.colorPicker.glyph != nil {
+		t.Fatalf("second click on icon: open=%t emoji=%q glyphNil=%t", e.colorOpen, e.Doc.Blocks[0].Emoji, e.colorPicker.glyph == nil)
+	}
+
+	e.ReadOnly = true
+	tt.ClickAt(iconBox())
+	tt.Frame()
+	if e.colorOpen {
+		t.Fatal("read-only editor should not open callout color picker")
 	}
 }
