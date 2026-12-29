@@ -45,6 +45,9 @@ func (e *Editor) handleZoomInput(ev canvasinput.Event) bool {
 	}
 
 	if ev.Kind == canvasinput.Zoom {
+		if e.disableWheelZoom && ev.Mods&(ui.Cmd|ui.Ctrl) != 0 {
+			return false
+		}
 		e.touch.resetGesture()
 		if ev.Scale > 0 && !math.IsNaN(float64(ev.Scale)) && !math.IsInf(float64(ev.Scale), 0) {
 			next := clampPageZoom(e.zoomFactor() * ev.Scale)

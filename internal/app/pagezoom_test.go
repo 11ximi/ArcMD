@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/dbview"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
@@ -84,6 +85,115 @@ func TestPageZoomWheelSetting(t *testing.T) {
 	if a.pageZoom() != 1.3 {
 		t.Fatalf("wheel zoom after re-enabling = %v", a.pageZoom())
 	}
+}
+
+func TestPageZoomDisableBlocksModifiedPinchAndLiveViews(t *testing.T) {
+	t.Run("modified pinch in markdown doc", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		if err := vault.Write(root(a), "Pinch.md", makeLongMarkdown("Pinch", 40)); err != nil {
+			t.Fatal(err)
+		}
+		a.refreshTree()
+		a.open("Pinch.md")
+		settle(tt)
+		a.prefs.DisableWheelZoom = true
+		a.savePrefs()
+		settle(tt)
+
+		at := ui.Point{X: 800, Y: 360}
+		tt.HoldModifiers(ui.Cmd)
+		tt.Pinch(at, 1.25)
+		tt.HoldModifiers(0)
+		settle(tt)
+		if a.pageZoom() != 1.0 {
+			t.Fatalf("Cmd+Pinch zoomed to %v while wheel zoom disabled", a.pageZoom())
+		}
+
+		tt.Pinch(at, 1.25)
+		settle(tt)
+		if a.pageZoom() != 1.25 {
+			t.Fatalf("unmodified Pinch zoomed to %v, want 1.25", a.pageZoom())
+		}
+	})
+
+	t.Run("source split preview updates live", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		if err := vault.Write(root(a), "Split.md", makeLongMarkdown("Split", 60)); err != nil {
+			t.Fatal(err)
+		}
+		a.refreshTree()
+		a.open("Split.md")
+		settle(tt)
+		a.toggleSource()
+		a.toggleSourceSplit(a.doc)
+		settle(tt)
+
+		a.prefs.DisableWheelZoom = true
+		a.savePrefs()
+		settle(tt)
+
+		prevRect, ok := tt.Find("文档")
+		if !ok {
+			t.Fatal("missing source split preview editor")
+		}
+		at := ui.Point{X: prevRect.X + prevRect.W/2, Y: prevRect.Y + min(float32(200), prevRect.H/2)}
+		before := a.pageZoom()
+		tt.Wheel(at, 0, -120, false, ui.Cmd)
+		settle(tt)
+		if a.pageZoom() != before {
+			t.Fatalf("source split preview zoomed %v -> %v while wheel zoom disabled", before, a.pageZoom())
+		}
+
+		a.prefs.DisableWheelZoom = false
+		a.savePrefs()
+		settle(tt)
+		tt.Wheel(at, 0, -120, false, ui.Cmd)
+		settle(tt)
+		if a.pageZoom() <= before {
+			t.Fatalf("source split preview did not zoom after re-enabling: %v -> %v", before, a.pageZoom())
+		}
+	})
+
+	t.Run("database record peek updates live", func(t *testing.T) {
+		a, tt := newTestApp(t)
+		_, dbRel := seedAppDatabase(t, a, "Tasks")
+		if err := vault.Write(root(a), "Tasks/spec.md",
+			"---\nstatus: 未开始\n---\n\n"+makeLongMarkdown("Spec", 40),
+		); err != nil {
+			t.Fatal(err)
+		}
+		a.refreshTree()
+		a.open(dbRel)
+		settle(tt)
+		store := a.doc.dbView.Store
+		rec := store.RecordByPath("Tasks/spec.md")
+		if rec == nil {
+			t.Fatal("missing Tasks/spec.md record")
+		}
+		a.openRecordPeek(a.doc, store, a.state.ActiveSpace(), rec, dbview.OpenSidePeek)
+		settle(tt)
+
+		a.prefs.DisableWheelZoom = true
+		a.savePrefs()
+		settle(tt)
+
+		at := ui.Point{X: 1120, Y: 480}
+		before := a.pageZoomFor(a.dbPeek.doc)
+		tt.Wheel(at, 0, -120, false, ui.Cmd)
+		settle(tt)
+		if got := a.pageZoomFor(a.dbPeek.doc); got != before {
+			t.Fatalf("db peek editor zoomed %v -> %v while wheel zoom disabled", before, got)
+		}
+
+		a.prefs.DisableWheelZoom = false
+		a.savePrefs()
+		settle(tt)
+		tt.Wheel(at, 0, -120, false, ui.Cmd)
+		settle(tt)
+		if got := a.pageZoomFor(a.dbPeek.doc); got <= before {
+			t.Fatalf("db peek editor did not zoom after re-enabling: %v -> %v", before, got)
+		}
+	})
 }
 
 func TestPageZoomWheelSettingInReaders(t *testing.T) {

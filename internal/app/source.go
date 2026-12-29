@@ -797,6 +797,31 @@ func (a *App) sourceWorkspace(d *document, pg editor.Page, width func() float32)
 			pane.Children(func() {
 				editor.View(d.sourcePreviewEd, a.sourcePreviewOptions(d, max(1, width())))
 				a.watchStores(d, d.editors)
+				type previewConfig struct {
+					menuAccent s.Color
+					options    uint64
+					dark       bool
+					readOnly   bool
+					resizing   bool
+				}
+				ui.Watch(func() previewConfig {
+					a.watchModel()
+					readOnly := false
+					if d.sourcePreviewEd != nil {
+						readOnly = d.sourcePreviewEd.ReadOnly
+					}
+					return previewConfig{
+						menuAccent: accentFill(a.look),
+						options:    a.optionsRevision,
+						dark:       a.paperDarkForDoc(d),
+						readOnly:   readOnly,
+						resizing:   a.pageResizing(),
+					}
+				}, func(next, prev previewConfig) {
+					if next != prev && d.sourcePreviewEd != nil {
+						d.sourcePreviewEd.SetOptions(a.sourcePreviewOptions(d, max(1, ui.Untrack(width))))
+					}
+				})
 			})
 			ui.DynamicOn(stacked, func(vertical bool) {
 				divider := ui.Box().Key("source-split-divider").Style(s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).

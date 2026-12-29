@@ -1824,14 +1824,17 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 			})
 			return
 		}
-		edOpts := a.editorOptionsFor(max(float32(220), width-24), false, pd)
-		edOpts.Outline = false
-		edOpts.SetOutline = nil
-		edOpts.Minimap = false
-		edOpts.FullWidth = true
-		edOpts.HideFrontmatter = true
-		edOpts.ShowWordBadge = false
-		edOpts.Column = max(float32(220), width-36)
+		peekDocOpts := func() editor.Options {
+			edOpts := a.editorOptionsFor(max(float32(220), width-24), false, pd)
+			edOpts.Outline = false
+			edOpts.SetOutline = nil
+			edOpts.Minimap = false
+			edOpts.FullWidth = true
+			edOpts.HideFrontmatter = true
+			edOpts.ShowWordBadge = false
+			edOpts.Column = max(float32(220), width-36)
+			return edOpts
+		}
 		a.documentStrip(func() *document { return pd })
 		ui.Column().Key("peek-body").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
 			ui.DynamicOn(func() pageCover { a.watchModel(); return a.coverFor(pd) }, func(cover pageCover) {
@@ -1839,8 +1842,33 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 					cover.view(width)
 					return
 				}
-				editor.View(pd.ed, edOpts)
+				editor.View(pd.ed, peekDocOpts())
 				a.watchStores(pd, pd.editors)
+				type peekConfig struct {
+					menuAccent style.Color
+					options    uint64
+					dark       bool
+					readOnly   bool
+					resizing   bool
+				}
+				ui.Watch(func() peekConfig {
+					a.watchModel()
+					readOnly := false
+					if pd.ed != nil {
+						readOnly = pd.ed.ReadOnly
+					}
+					return peekConfig{
+						menuAccent: accentFill(a.look),
+						options:    a.optionsRevision,
+						dark:       a.paperDarkForDoc(pd),
+						readOnly:   readOnly,
+						resizing:   a.pageResizing(),
+					}
+				}, func(next, prev peekConfig) {
+					if next != prev && pd.ed != nil {
+						pd.ed.SetOptions(peekDocOpts())
+					}
+				})
 			})
 		})
 		return
@@ -1875,16 +1903,40 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 				return
 			}
 			ed.SetReadOnly(opts.ReadOnly)
-			edOpts := a.editorOptionsFor(max(float32(220), width-24), false, dbDoc)
-			edOpts.OnDocumentChange = func() { a.syncInlinePeekBody() }
-			edOpts.Outline = false
-			edOpts.SetOutline = nil
-			edOpts.Minimap = false
-			edOpts.FullWidth = true
-			edOpts.HideFrontmatter = true
-			edOpts.ShowWordBadge = false
-			edOpts.Column = max(float32(220), width-36)
-			editor.View(ed, edOpts)
+			peekInlineOpts := func() editor.Options {
+				edOpts := a.editorOptionsFor(max(float32(220), width-24), false, dbDoc)
+				edOpts.OnDocumentChange = func() { a.syncInlinePeekBody() }
+				edOpts.Outline = false
+				edOpts.SetOutline = nil
+				edOpts.Minimap = false
+				edOpts.FullWidth = true
+				edOpts.HideFrontmatter = true
+				edOpts.ShowWordBadge = false
+				edOpts.Column = max(float32(220), width-36)
+				return edOpts
+			}
+			editor.View(ed, peekInlineOpts())
+			type peekConfig struct {
+				menuAccent style.Color
+				options    uint64
+				dark       bool
+				readOnly   bool
+				resizing   bool
+			}
+			ui.Watch(func() peekConfig {
+				a.watchModel()
+				return peekConfig{
+					menuAccent: accentFill(a.look),
+					options:    a.optionsRevision,
+					dark:       a.paperDarkForDoc(dbDoc),
+					readOnly:   ed.ReadOnly,
+					resizing:   a.pageResizing(),
+				}
+			}, func(next, prev peekConfig) {
+				if next != prev {
+					ed.SetOptions(peekInlineOpts())
+				}
+			})
 		})
 	})
 }
