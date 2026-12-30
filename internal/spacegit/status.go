@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -51,6 +52,9 @@ type FileChange struct {
 	Added   int
 	Removed int
 	Binary  bool
+	// Joined says that a pull has put changes of the remote into the document
+	// since the last commit of it.
+	Joined bool
 }
 
 // ConflictSnippet is a compact single-hunk preview of conflicting lines
@@ -88,11 +92,40 @@ type PendingMerge struct {
 	// tells later edits apart (AbortMerge).
 	Written   map[string]string `json:"written,omitempty"`
 	Conflicts []MergeConflict   `json:"conflicts"`
-	// Resolved are the files that were among Conflicts.
+	// Resolved are the files that were among Conflicts. Decided are those of
+	// them that did not become what the last commit has.
 	Resolved []string `json:"resolved,omitempty"`
+	Decided  []string `json:"decided,omitempty"`
 	// Tables are the databases both sides changed. Their tables are written
 	// anew from the records when the merge is committed.
 	Tables []string `json:"tables,omitempty"`
+
+	// Work is set for a pull that found changes which were not committed: a
+	// commit of the documents as they were, to which only a reference of ArcMD
+	// leads. Such a merge ends with FinishPull and has up to two steps. The
+	// first merges the commits of both sides, as without such changes. Documents
+	// that it is about hold committed versions meanwhile, and those of them that
+	// had changes are in Aside.
+	Work  string   `json:"work,omitempty"`
+	Aside []string `json:"aside,omitempty"`
+	// Uncommitted tells the second step, which merges the changes themselves with
+	// RemoteHash: the end of the remote's branch, or a merge of the commits when
+	// Merged is set. The branch goes there once all is decided.
+	Uncommitted bool `json:"uncommitted,omitempty"`
+	Merged      bool `json:"merged,omitempty"`
+	// Joined are documents with changes that were put together with those of the
+	// remote without asking.
+	Joined []string `json:"joined,omitempty"`
+	// Since holds what the user wrote in documents of the merge of the commits
+	// before the second step began: the hash of each (WrittenSince).
+	Since map[string]string `json:"since,omitempty"`
+	// Partly is set while the documents are being written, and stays when ArcMD
+	// ended before it was done.
+	Partly bool `json:"partly,omitempty"`
+	// Undone says that another program took back what the merge wrote, or that it
+	// was written partly. Such a merge can only be given up, which brings back the
+	// changes in Work.
+	Undone bool `json:"-"`
 }
 
 // BranchInfo describes a local branch.
@@ -114,6 +147,8 @@ type RepoSnapshot struct {
 	TotalAdded   int
 	TotalRemoved int
 	Changes      []FileChange
+	// Aside are the changes of the documents in PendingMerge.Aside.
+	Aside        []FileChange
 	PendingMerge *PendingMerge
 	Branches     []BranchInfo
 }
@@ -149,14 +184,16 @@ func loadPendingMergeUnlocked(root string) (*PendingMerge, error) {
 	if err != nil {
 		return nil, err
 	}
-	if head, err := repo.Head(); err == nil && reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})[plumbing.NewHash(pm.RemoteHash)] {
-		return nil, savePendingMerge(root, nil)
+	if head, err := repo.Head(); err == nil && (pm.Work == "" || pm.Uncommitted && len(pm.Conflicts) == 0) &&
+		reachable(repo, root+"\x00head", []plumbing.Hash{head.Hash()})[plumbing.NewHash(pm.RemoteHash)] {
+		return nil, pm.end(root, repo)
 	}
-	if undone, err := pm.undone(root, repo); err != nil {
+	if pm.Undone, err = pm.undone(root, repo); err != nil {
 		return nil, err
-	} else if undone {
+	} else if pm.Undone && pm.Work == "" {
 		return nil, savePendingMerge(root, nil)
 	}
+	pm.Undone = pm.Undone || pm.Partly
 	// The user may have given a file that waits a name that differs in case. On
 	// many disks it is still the same file.
 	for i := range pm.Conflicts {
@@ -168,15 +205,19 @@ func loadPendingMergeUnlocked(root string) (*PendingMerge, error) {
 	return &pm, nil
 }
 
-// undone reports whether another program took back all that the merge wrote, as
-// git reset and git stash do, which know nothing of it. A commit would still be
-// one of both sides, and undo what the other one changed.
+// undone reports whether another program took the documents back to the last
+// commit, as git reset and git stash do, which know nothing of the merge. A
+// commit would still be one of both sides, and undo what the other one changed,
+// and in the second step the changes of the user are gone from the documents.
 func (pm *PendingMerge) undone(root string, repo *git.Repository) (bool, error) {
-	local, err := repo.CommitObject(plumbing.NewHash(pm.LocalHash))
-	if err != nil {
-		return false, err
+	treeOf := func(hash string) (*object.Tree, error) {
+		c, err := repo.CommitObject(plumbing.NewHash(hash))
+		if err != nil {
+			return nil, err
+		}
+		return c.Tree()
 	}
-	before, err := local.Tree()
+	before, err := treeOf(pm.LocalHash)
 	if err != nil {
 		return false, err
 	}
@@ -188,21 +229,41 @@ func (pm *PendingMerge) undone(root string, repo *git.Repository) (bool, error) 
 	for _, e := range idx.Entries {
 		listed[e.Name] = e.Hash
 	}
-	undone := false
-	for _, rel := range pm.WrittenPaths {
+	back := func(rel string) bool {
+		f, err := readDisk(filepath.Join(root, filepath.FromSlash(rel)))
+		return err == nil && f.holds(entryOf(before, rel).Hash)
+	}
+
+	// The index lists what the merge brings, which only a reset changes. The user
+	// may have written into some of the documents since.
+	about, brings := pm.WrittenPaths, func(rel string) plumbing.Hash { return plumbing.NewHash(pm.Written[rel]) }
+	if pm.Uncommitted {
+		theirs, err := treeOf(pm.RemoteHash)
+		if err != nil {
+			return false, err
+		}
+		brings = func(rel string) plumbing.Hash { return entryOf(theirs, rel).Hash }
+		about = slices.Concat(about, pm.Resolved)
+		for _, cf := range pm.Conflicts {
+			about = append(about, cmp.Or(cf.LocalPath, filepath.ToSlash(cf.Path)))
+		}
+	}
+	reset, undone := false, false
+	for _, rel := range about {
 		was := entryOf(before, rel).Hash
-		if was == plumbing.NewHash(pm.Written[rel]) {
-			continue // the user took their own version
+		if was == brings(rel) {
+			continue
 		}
 		if listed[rel] != was {
 			return false, nil
 		}
-		if f, err := readDisk(filepath.Join(root, rel)); err != nil || !f.holds(was) {
-			return false, nil
-		}
-		undone = true
+		reset, undone = true, undone || back(rel)
 	}
-	return undone, nil
+	if reset || pm.Uncommitted {
+		return undone, nil
+	}
+	// Everything had to be decided, and the index does not tell about that.
+	return len(pm.Decided) > 0 && !slices.ContainsFunc(pm.Decided, func(rel string) bool { return !back(rel) }), nil
 }
 
 func savePendingMerge(root string, pm *PendingMerge) error {
@@ -273,6 +334,13 @@ func Status(root string) (RepoSnapshot, error) {
 		}
 	}
 
+	pm := snap.PendingMerge
+	if pm != nil && pm.Uncommitted {
+		// The version to come is what the changes are changes of.
+		if c, err := repo.CommitObject(plumbing.NewHash(pm.RemoteHash)); err == nil {
+			headTree, _ = c.Tree()
+		}
+	}
 	st, err := workingStatus(root, repo, wt)
 	if errors.Is(err, ErrFilters) {
 		return RepoSnapshot{}, err
@@ -288,6 +356,9 @@ func Status(root string) (RepoSnapshot, error) {
 		rel := filepath.ToSlash(rawPath)
 		if isIgnoredPath(rel) {
 			continue
+		}
+		if pm != nil && pm.Uncommitted && fs.Worktree != git.Untracked {
+			fs.Staging = git.Unmodified // that is how the index differs from the last commit
 		}
 		if !conflictSet[rel] && asCommitted(root, headTree, rel, fs, modes) {
 			continue
@@ -312,6 +383,22 @@ func Status(root string) (RepoSnapshot, error) {
 		return changes[i].Path < changes[j].Path
 	})
 
+	if pm != nil && pm.Work != "" && (!pm.Uncommitted || pm.Undone) {
+		if work, err := repo.CommitObject(plumbing.NewHash(pm.Work)); err == nil {
+			if pm.Undone {
+				pm.Aside = nil // none of them has its changes for sure
+			}
+			for _, ch := range computeCommitStats(work).files {
+				if pm.Undone {
+					pm.Aside = append(pm.Aside, ch.Path)
+				}
+				if slices.Contains(pm.Aside, ch.Path) {
+					snap.Aside = append(snap.Aside, ch)
+				}
+			}
+		}
+	}
+	markJoined(root, headTree, pm, changes)
 	for _, ch := range changes {
 		snap.TotalAdded += ch.Added
 		snap.TotalRemoved += ch.Removed
