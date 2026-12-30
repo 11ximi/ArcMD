@@ -349,7 +349,7 @@ func (a *App) uploadCurrentDocumentImages(p *plugin.Installed) {
 				}
 				relSlash := filepath.ToSlash(relToRoot)
 				kept, ok := a.keepDeletedAsset(d.space.ID, d.space.Name, d.space.Root, relSlash)
-				itemTrashPath, terr := a.trashItemResult(m.item.fullPath)
+				itemTrashPath, terr := a.trashItemWithCopy(m.item.fullPath, ok)
 				if terr != nil {
 					if ok {
 						a.bin.Forget(kept)
@@ -488,7 +488,7 @@ func (a *App) uploadSingleImageToHost(d *document, id string, inlineAt int, src 
 				if relToRoot, relErr := filepath.Rel(rootEval, targetEval); relErr == nil && filepath.IsLocal(relToRoot) {
 					relSlash := filepath.ToSlash(relToRoot)
 					kept, ok := a.keepDeletedAsset(d.space.ID, d.space.Name, d.space.Root, relSlash)
-					if itemTrashPath, terr := a.trashItemResult(full); terr != nil && ok {
+					if itemTrashPath, terr := a.trashItemWithCopy(full, ok); terr != nil && ok {
 						a.bin.Forget(kept)
 					} else if terr == nil {
 						a.recordOSTrashPaths(&kept, ok, itemTrashPath, "")

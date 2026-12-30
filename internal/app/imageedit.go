@@ -199,7 +199,7 @@ func (a *App) overwriteSpaceImageInPlace(sp *space.Space, full, relSlash string,
 		a.notify("备份原图失败。%v", err)
 		return err
 	}
-	if terr := a.trashItem(full); terr != nil {
+	if _, terr := a.trashItemWithCopy(full, keptOK); terr != nil {
 		a.bin.Forget(kept)
 		a.notify("备份原图失败。%v", terr)
 		return terr

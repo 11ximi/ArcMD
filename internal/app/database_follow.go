@@ -684,7 +684,9 @@ func (a *App) movedAcross(src *space.Space, rel string, dst *space.Space, went r
 		for _, m := range went.disk {
 			full, trashErr := vault.Resolve(root, m.From)
 			if trashErr == nil {
-				trashErr = a.trashDocOrItem(src, m.From, full)
+				// The other space holds the copy now, so the original can go even
+				// where the system has no trash for it.
+				trashErr = a.trashDocOrItem(src, m.From, full, true)
 			}
 			if trashErr != nil {
 				err = trashErr

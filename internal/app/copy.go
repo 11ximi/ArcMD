@@ -323,7 +323,7 @@ func (a *App) trashCopied(targets []*place) {
 			a.notify("将 %s 移到废纸篓失败。%v", path.Base(t.rel), saveProblem(kErr))
 			continue
 		}
-		itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, t.rel, p)
+		itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, t.rel, p, ok)
 		if err != nil {
 			if ok {
 				a.bin.Forget(kept)

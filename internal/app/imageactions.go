@@ -566,7 +566,7 @@ func (a *App) trashImageFile(d *document, src string) bool {
 	}
 	relSlash := filepath.ToSlash(relToRoot)
 	kept, ok := a.keepDeletedAsset(d.space.ID, d.space.Name, d.space.Root, relSlash)
-	itemTrashPath, err := a.trashItemResult(resolved)
+	itemTrashPath, err := a.trashItemWithCopy(resolved, ok)
 	if err != nil {
 		if ok {
 			a.bin.Forget(kept)

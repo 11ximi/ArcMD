@@ -782,7 +782,7 @@ func (a *App) trashGroup(group []string) {
 			continue
 		}
 		a.releasePDFHandles(sp, rel)
-		itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, p)
+		itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, p, ok)
 		if err != nil {
 			a.reopenResidentPDFs(sp, rel)
 			if ok {

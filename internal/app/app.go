@@ -519,11 +519,64 @@ func (a *App) trashItemResult(p string) (string, error) {
 	return trashPath, whyNotTrashed(p, err)
 }
 
+// trashItemWithCopy moves the file or folder at p to the system's trash like
+// trashItemResult. copyKept says that another copy of p is already safe: it
+// sits in Recently Deleted, or where p was copied to.
+//
+// Windows has no recycle bin on network shares, and a space in WSL lives on
+// one (\\wsl.localhost\Ubuntu\...). mygo refuses to move such a file rather
+// than let Windows delete it for good, so deleting it failed. The copy that
+// was just kept is the trash there, and p leaves the space. A file Windows
+// did delete for good is gone all the same; keeping the copy is what lets it
+// come back.
+func (a *App) trashItemWithCopy(p string, copyKept bool) (string, error) {
+	trashPath, err := a.trashItemResult(p)
+	if err == nil || !systemTrashUnavailable(err) {
+		return trashPath, err
+	}
+	_, statErr := os.Lstat(p)
+	gone := os.IsNotExist(statErr)
+	if gone && copyKept {
+		return "", nil
+	}
+	if !copyKept {
+		if gone {
+			return "", err
+		}
+		return "", errors.New(fmt.Sprintf(i18n.T("「%s」所在的位置没有系统废纸篓，ArcMD 也没有留下副本，文件没有删除。"), path.Base(p)))
+	}
+	if rmErr := os.RemoveAll(p); rmErr != nil {
+		return "", rmErr
+	}
+	return "", nil
+}
+
+// systemTrashUnavailable reports whether err from the system trash says that
+// it has no trash for the path: Windows has no recycle bin on network shares
+// (\\wsl.localhost\Ubuntu\..., mapped drives) and some removable drives, and
+// none large enough for folders and files over its capacity. mygo has no
+// sentinel error for this, so its messages say so.
+func systemTrashUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "would be deleted permanently") ||
+		strings.Contains(msg, "Windows deleted it permanently") ||
+		strings.Contains(msg, "it is larger than the recycle bin") ||
+		strings.Contains(msg, "refusing to trash network UNC path")
+}
+
+// noSystemTrashPath reports whether p is on a volume that Windows has no
+// recycle bin for: a network share such as \\wsl.localhost\Ubuntu.
+func noSystemTrashPath(p string) bool {
+	return runtime.GOOS == "windows" && strings.HasPrefix(p, `\\`) && !strings.HasPrefix(p, `\\?\`)
+}
+
 // trashPluginFile backs up a synced file to the recent-deleted bin and moves it
 // out of the space through the system trash.
 func (a *App) trashPluginFile(spaceID, spaceName, root, rel string) error {
 	bin := a.bin
-	trashItem := a.trashItem
 	kept, addErr := bin.Add(spaceID, spaceName, root, rel, time.Now())
 	full := filepath.Join(root, filepath.FromSlash(rel))
 	if a.cfg.Phone {
@@ -538,7 +591,7 @@ func (a *App) trashPluginFile(spaceID, spaceName, root, rel string) error {
 		}
 		return nil
 	}
-	if err := trashItem(full); err != nil {
+	if _, err := a.trashItemWithCopy(full, addErr == nil); err != nil {
 		if addErr == nil {
 			_ = bin.Forget(kept)
 		}
@@ -2616,7 +2669,7 @@ func (a *App) trash(rel string) {
 		return
 	}
 	a.releasePDFHandles(sp, rel)
-	itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, p)
+	itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, p, ok)
 	if err != nil {
 		a.reopenResidentPDFs(sp, rel)
 		if ok {

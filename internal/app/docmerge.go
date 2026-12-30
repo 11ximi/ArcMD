@@ -1807,7 +1807,7 @@ func (m *docMerge) tellCloud() (kept bool) {
 			if _, err := os.Stat(full); err == nil {
 				item, err := a.bin.Add(sp.ID, sp.Name, sp.Root, copy, time.Now())
 				kept = err == nil
-				if failed := a.trashItem(full); failed != nil {
+				if _, failed := a.trashItemWithCopy(full, kept); failed != nil {
 					if kept {
 						_, kept = a.bin.Forget(item), false
 					}

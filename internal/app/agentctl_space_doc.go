@@ -1890,7 +1890,7 @@ func (a *App) safeTrashInSpace(sp *space.Space, rel string) (map[string]any, err
 		return nil, kErr
 	}
 	a.releasePDFHandles(sp, rel)
-	itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, full)
+	itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, full, backedUp)
 	if err != nil {
 		a.reopenResidentPDFs(sp, rel)
 		if backedUp {

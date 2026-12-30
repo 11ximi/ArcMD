@@ -161,7 +161,7 @@ func (a *App) keepDeletedChecked(spaceID, spaceName, root, rel string) (trashbin
 	if binOK {
 		commentArchiveID = it.ID
 	} else {
-		if trashbin.TooLarge(err) {
+		if trashbin.TooLarge(err) && !noSystemTrashPath(root) {
 			a.notify("「%s」太大，ArcMD 不保留副本，可在系统废纸篓中找回。", path.Base(rel))
 		}
 		commentArchiveID = comments.NewID()
@@ -181,15 +181,16 @@ func (a *App) keepDeletedChecked(spaceID, spaceName, root, rel string) (trashbin
 
 // trashDocOrItem moves full to the system trash and, when rel exclusively owns
 // a sibling "<stem>.assets" or "<assets>/<stem>" directory on disk, moves that
-// directory to the trash alongside it.
-func (a *App) trashDocOrItem(sp *space.Space, rel, full string) error {
-	_, _, err := a.trashDocOrItemResult(sp, rel, full)
+// directory to the trash alongside it. copyKept says another copy is already
+// safe, as the document trash paths' keepDeletedChecked tells them.
+func (a *App) trashDocOrItem(sp *space.Space, rel, full string, copyKept bool) error {
+	_, _, err := a.trashDocOrItemResult(sp, rel, full, copyKept)
 	return err
 }
 
 // trashDocOrItemResult behaves like trashDocOrItem and also returns the paths
 // where the item and its exclusive assets directory landed in the system trash.
-func (a *App) trashDocOrItemResult(sp *space.Space, rel, full string) (itemTrashPath, assetsTrashPath string, err error) {
+func (a *App) trashDocOrItemResult(sp *space.Space, rel, full string, copyKept bool) (itemTrashPath, assetsTrashPath string, err error) {
 	var assetsFull, assetsParent string
 	if sp != nil && !sp.IsExternal() {
 		if _, af, ok := a.exclusiveDocAssetsForTrash(sp, rel); ok {
@@ -201,7 +202,7 @@ func (a *App) trashDocOrItemResult(sp *space.Space, rel, full string) (itemTrash
 			}
 		}
 	}
-	itemTrashPath, err = a.trashItemResult(full)
+	itemTrashPath, err = a.trashItemWithCopy(full, copyKept)
 	if err != nil {
 		return "", "", err
 	}
@@ -211,7 +212,7 @@ func (a *App) trashDocOrItemResult(sp *space.Space, rel, full string) (itemTrash
 		}
 	}
 	if assetsFull != "" {
-		assetsTrashPath, _ = a.trashItemResult(assetsFull)
+		assetsTrashPath, _ = a.trashItemWithCopy(assetsFull, copyKept)
 		if assetsParent != "" {
 			if entries, rErr := os.ReadDir(assetsParent); rErr == nil && len(entries) == 0 {
 				_ = os.Remove(assetsParent)

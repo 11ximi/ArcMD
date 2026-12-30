@@ -2244,7 +2244,7 @@ func (a *App) gitTrashFile(sp *space.Space, rel, full string) (trashbin.Item, bo
 		return kept, false
 	}
 	a.releasePDFHandles(sp, rel)
-	item, assets, err := a.trashDocOrItemResult(sp, rel, full)
+	item, assets, err := a.trashDocOrItemResult(sp, rel, full, ok)
 	if err != nil {
 		a.reopenResidentPDFs(sp, rel)
 		if ok {
