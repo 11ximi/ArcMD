@@ -918,6 +918,7 @@ type shapeStyle struct {
 type cachedShape struct {
 	key      shapeStyle
 	runs     []document.Run
+	escapes  []int
 	width    float32
 	layout   *textLayout
 	lastUsed uint64
@@ -1610,7 +1611,7 @@ func View(e *Editor, o Options) ui.Element {
 						e.invalidate()
 					}
 				})
-				accessTextValue(surface.Access, e.accessText)
+				surface.AccessText(func(text *ui.AccessText) { text.Value = e.accessText() })
 				sink := ui.Box().Key("blur-sink").Style(s.Position(s.Absolute), s.Width(0), s.Height(0), s.Opacity(0)).PassThrough(true).AccessHidden(true).FocusRing(false)
 				surface.OnFocus(func(focused bool) {
 					e.focused = focused
@@ -3312,7 +3313,7 @@ func (e *Editor) blockLayouter(o Options, leafOf func(string) document.Leaf, hid
 		}
 		key := e.blockShapeKey(b, font, header)
 		cached, ok := e.cache[b.ID]
-		sameShape := ok && cached.key == key && slices.Equal(cached.runs, b.Runs)
+		sameShape := ok && cached.key == key && slices.Equal(cached.runs, b.Runs) && slices.Equal(cached.escapes, b.MarkdownEscapes)
 		active := virtualize && (b.ID == caretID || b.ID == anchorID || b.ID == revealID || b.ID == e.dragID || b.ID == e.mathEditing || b.ID == e.mermaidEditing || strings.HasPrefix(e.inlineEditing, b.ID+":"))
 		q := e.web.pending
 		loading := q != nil && q.view == viewCard && q.target.id == b.ID && q.target.from == 0 && q.target.to == leaf.End-leaf.Start

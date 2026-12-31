@@ -30,6 +30,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/comments"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
+	"github.com/Ciao1019/ArcMD/internal/fsutil"
 	"github.com/Ciao1019/ArcMD/internal/history"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/plugin"
@@ -519,58 +520,84 @@ func (a *App) trashItemResult(p string) (string, error) {
 	return trashPath, whyNotTrashed(p, err)
 }
 
-// trashItemWithCopy moves the file or folder at p to the system's trash like
-// trashItemResult. copyKept says that another copy of p is already safe: it
-// sits in Recently Deleted, or where p was copied to.
-//
-// Windows has no recycle bin on network shares, and a space in WSL lives on
-// one (\\wsl.localhost\Ubuntu\...). mygo refuses to move such a file rather
-// than let Windows delete it for good, so deleting it failed. The copy that
-// was just kept is the trash there, and p leaves the space. A file Windows
-// did delete for good is gone all the same; keeping the copy is what lets it
-// come back.
-func (a *App) trashItemWithCopy(p string, copyKept bool) (string, error) {
-	trashPath, err := a.trashItemResult(p)
-	if err == nil || !systemTrashUnavailable(err) {
-		return trashPath, err
-	}
-	_, statErr := os.Lstat(p)
-	gone := os.IsNotExist(statErr)
-	if gone && copyKept {
-		return "", nil
-	}
-	if !copyKept {
-		if gone {
-			return "", err
-		}
-		return "", errors.New(fmt.Sprintf(i18n.T("「%s」所在的位置没有系统废纸篓，ArcMD 也没有留下副本，文件没有删除。"), path.Base(p)))
-	}
-	if rmErr := os.RemoveAll(p); rmErr != nil {
-		return "", rmErr
-	}
-	return "", nil
+// trashItemWithCopy tries the system first. Forget a redundant backup only
+// after a failed move that left the original intact. Forget also discards
+// its comment archive. A partially removed item needs both for recovery.
+func (a *App) trashItemWithCopy(p string, kept trashbin.Item) (string, error) {
+	return a.trashWithBackup(p, kept, false)
 }
 
-// systemTrashUnavailable reports whether err from the system trash says that
-// it has no trash for the path: Windows has no recycle bin on network shares
-// (\\wsl.localhost\Ubuntu\..., mapped drives) and some removable drives, and
-// none large enough for folders and files over its capacity. mygo has no
-// sentinel error for this, so its messages say so.
-func systemTrashUnavailable(err error) bool {
+// trashWithBackup checks companion assets independently. An asset failure
+// must never discard the copy of a document that already left the space.
+func (a *App) trashWithBackup(p string, kept trashbin.Item, assets bool) (string, error) {
+	dest, err := a.trashItemResult(p)
 	if err == nil {
-		return false
+		return dest, nil
+	}
+	unavailable, deleted := systemTrashUnavailable(p, err)
+	if !unavailable {
+		if !assets && kept.ID != "" && a.bin.Matches(kept, p) {
+			_ = a.bin.Forget(kept)
+		}
+		return dest, err
+	}
+	hasCopy := kept.ID != "" && (!assets || kept.Assets)
+	if _, statErr := os.Lstat(p); statErr != nil {
+		if deleted && hasCopy && fsutil.IsMissingFile(p, statErr) && a.bin.HasRecovery(kept, p, assets) {
+			return "", nil
+		}
+		return "", err
+	}
+	if deleted {
+		// Windows reported a completed deletion. The name now belongs to a
+		// different file; leave it alone and retain the original's copy.
+		return "", err
+	}
+	if !hasCopy {
+		return "", errors.New(fmt.Sprintf(i18n.T("「%s」所在的位置没有系统废纸篓，ArcMD 也没有留下副本，文件没有删除。"), filepath.Base(p)))
+	}
+	return "", a.bin.RemoveBackedUp(kept, p, assets)
+}
+
+// systemTrashUnavailable recognizes the exact failures returned by mygo and
+// the headless Windows backend. Never treat a phrase in the filename as an
+// instruction to remove the file. Only one of the errors reports a deletion.
+func systemTrashUnavailable(p string, err error) (unavailable, deleted bool) {
+	if err == nil {
+		return false, false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "would be deleted permanently") ||
-		strings.Contains(msg, "Windows deleted it permanently") ||
-		strings.Contains(msg, "it is larger than the recycle bin") ||
-		strings.Contains(msg, "refusing to trash network UNC path")
+	if msg == "recycle bin: refusing to trash network UNC path" {
+		return networkUNC(p), false
+	}
+	reason, ok := strings.CutPrefix(msg, "mygo: cannot move "+p+" to the recycle bin: ")
+	if !ok {
+		return false, false
+	}
+	switch reason {
+	case "it would be deleted permanently":
+		return true, false
+	case "Windows deleted it permanently":
+		return true, true
+	}
+	capacity, prefix := strings.CutPrefix(reason, "it is larger than the recycle bin (")
+	capacity, suffix := strings.CutSuffix(capacity, " MB)")
+	return prefix && suffix && capacity != "" && strings.Trim(capacity, "0123456789") == "", false
 }
 
 // noSystemTrashPath reports whether p is on a volume that Windows has no
 // recycle bin for: a network share such as \\wsl.localhost\Ubuntu.
 func noSystemTrashPath(p string) bool {
-	return runtime.GOOS == "windows" && strings.HasPrefix(p, `\\`) && !strings.HasPrefix(p, `\\?\`)
+	return runtime.GOOS == "windows" && networkUNC(p)
+}
+
+func networkUNC(p string) bool {
+	// The headless backend rejects all double-backslash paths, including
+	// extended local paths. Only ordinary shares and extended UNC are remote.
+	if strings.HasPrefix(p, `\\?\`) {
+		return len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`)
+	}
+	return strings.HasPrefix(p, `\\`) && !strings.HasPrefix(p, `\\.\`)
 }
 
 // trashPluginFile backs up a synced file to the recent-deleted bin and moves it
@@ -591,13 +618,8 @@ func (a *App) trashPluginFile(spaceID, spaceName, root, rel string) error {
 		}
 		return nil
 	}
-	if _, err := a.trashItemWithCopy(full, addErr == nil); err != nil {
-		if addErr == nil {
-			_ = bin.Forget(kept)
-		}
-		return err
-	}
-	return nil
+	_, err := a.trashItemWithCopy(full, kept)
+	return err
 }
 
 // whyNotTrashed returns why a file could not go to the trash. Windows does not
@@ -2669,15 +2691,9 @@ func (a *App) trash(rel string) {
 		return
 	}
 	a.releasePDFHandles(sp, rel)
-	itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, p, ok)
+	itemTrashPath, assetsTrashPath, err := a.trashDocOrItemResult(sp, rel, p, kept, commentArchID)
 	if err != nil {
 		a.reopenResidentPDFs(sp, rel)
-		if ok {
-			a.bin.Forget(kept)
-		}
-		if !sp.IsExternal() && commentArchID != "" {
-			comments.DiscardTrashBackup(sp.Root, commentArchID)
-		}
 		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), saveProblem(err))
 		return
 	}

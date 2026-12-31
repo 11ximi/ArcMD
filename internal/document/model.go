@@ -1754,6 +1754,7 @@ func (d *Document) PlainTextWithLinks(visit func(start, end int, href string)) (
 			}
 			first = false
 			blockStart := out.Len()
+			blockSpanStart := len(spans)
 			if isVerbatim(block) {
 				for _, run := range block.Runs {
 					out.WriteString(run.Text)
@@ -1781,6 +1782,42 @@ func (d *Document) PlainTextWithLinks(visit func(start, end int, href string)) (
 			}
 			if href != "" {
 				visit(linkStart, out.Len(), href)
+			}
+			if len(block.MarkdownEscapes) > 0 {
+				blockText := block.Text()
+				added := false
+				for _, pos := range block.MarkdownEscapes {
+					if pos < 0 || pos >= len(blockText) || blockText[pos] != '#' {
+						continue
+					}
+					end := pos + 1
+					for end < len(blockText) && blockText[end] == '#' {
+						end++
+					}
+					spans = append(spans, [2]int{blockStart + pos, blockStart + end})
+					added = true
+				}
+				if added && len(spans)-blockSpanStart > 1 {
+					sub := spans[blockSpanStart:]
+					slices.SortFunc(sub, func(a, b [2]int) int {
+						if a[0] != b[0] {
+							return a[0] - b[0]
+						}
+						return a[1] - b[1]
+					})
+					merged := sub[:1]
+					for _, sp := range sub[1:] {
+						last := &merged[len(merged)-1]
+						if sp[0] <= last[1] {
+							if sp[1] > last[1] {
+								last[1] = sp[1]
+							}
+						} else {
+							merged = append(merged, sp)
+						}
+					}
+					spans = spans[:blockSpanStart+len(merged)]
+				}
 			}
 			if block.Kind == "toggle" && len(block.Children) > 0 {
 				walk(block.Children, covered)
@@ -2020,31 +2057,72 @@ func commonPrefixSuffixU16(before, after string) (prefU16, suffU16 int) {
 
 // MapBlockRunText applies change to each run of b for which filter returns true
 // (or all runs when filter is nil) and shifts b.Comments so every inline
-// comment stays anchored and within valid UTF-16 bounds.
+// comment stays anchored and within valid UTF-16 bounds. MarkdownEscapes move
+// with their punctuation as run text changes.
 func MapBlockRunText(b *Block, filter func(Run) bool, change func(string) string) {
 	if b == nil {
 		return
 	}
 	runStart := 0
+	oldByteStart, newByteStart := 0, 0
+	oldEscapes := slices.Clone(b.MarkdownEscapes)
+	var nextEscapes []int
 	changed := false
 	for i := range b.Runs {
 		oldText := b.Runs[i].Text
 		oldLen := Len(oldText)
+		oldByteLen := len(oldText)
 		if !b.Runs[i].Image.IsZero() || (filter != nil && !filter(b.Runs[i])) {
 			runStart += oldLen
+			for _, pos := range oldEscapes {
+				if pos >= oldByteStart && pos < oldByteStart+oldByteLen {
+					nextEscapes = append(nextEscapes, newByteStart+pos-oldByteStart)
+				}
+			}
+			oldByteStart += oldByteLen
+			newByteStart += oldByteLen
 			continue
 		}
 		newText := change(oldText)
 		if newText == oldText {
 			runStart += oldLen
+			for _, pos := range oldEscapes {
+				if pos >= oldByteStart && pos < oldByteStart+oldByteLen {
+					nextEscapes = append(nextEscapes, newByteStart+pos-oldByteStart)
+				}
+			}
+			oldByteStart += oldByteLen
+			newByteStart += oldByteLen
 			continue
 		}
 		changed = true
 		newLen := Len(newText)
+		newByteLen := len(newText)
+		pre, suf := commonPrefixSuffixU16(oldText, newText)
+		oldChangeStart := ByteOffset(oldText, pre)
+		oldChangeEnd := ByteOffset(oldText, Len(oldText)-suf)
+		newChangeStart := ByteOffset(newText, pre)
+		newChangeEnd := ByteOffset(newText, Len(newText)-suf)
 		b.Runs[i].Text = newText
+		for _, pos := range oldEscapes {
+			if pos < oldByteStart || pos >= oldByteStart+oldByteLen {
+				continue
+			}
+			local := pos - oldByteStart
+			mapped := local
+			switch {
+			case local >= oldChangeEnd:
+				mapped = newChangeEnd + local - oldChangeEnd
+			case local >= oldChangeStart:
+				mapped = newChangeStart + min(local-oldChangeStart, newChangeEnd-newChangeStart)
+			}
+			if mapped < 0 || mapped >= newByteLen || newText[mapped] != oldText[local] {
+				continue
+			}
+			nextEscapes = append(nextEscapes, newByteStart+mapped)
+		}
 		if len(b.Comments) > 0 {
 			delta := newLen - oldLen
-			pre, suf := commonPrefixSuffixU16(oldText, newText)
 			a, z := pre, oldLen-suf
 			for ci := range b.Comments {
 				off := b.Comments[ci].Offset
@@ -2061,6 +2139,12 @@ func MapBlockRunText(b *Block, filter func(Run) bool, change func(string) string
 			}
 		}
 		runStart += newLen
+		oldByteStart += oldByteLen
+		newByteStart += newByteLen
+	}
+	if changed {
+		slices.Sort(nextEscapes)
+		b.MarkdownEscapes = slices.Compact(nextEscapes)
 	}
 	if changed && len(b.Comments) > 0 {
 		totalLen := Len(b.Text())
